@@ -223,6 +223,38 @@ Scope: preferences use the store's own credentials; the cart and the panel show 
 | T7 ✅ | P5, P6, P8 | worker: cart message move + panel API + `/panel/payments` + tests + README | `f5bd340`, fix `9afe583` |
 | T8 ✅ | P1–P8 | independent verify + suites + review per assess | `docs(odd): record G6-2 verification and review` |
 
+## G6-3 implementation specs (specs only; implementation not yet authorized)
+
+Scope: one webhook route per store, preferences pointing to it, and the existing route pinned to Raeyz for preferences created before the switch. No migration (G6-1 already added the columns). Local only until a separate decision.
+
+Evidence (`feat/mercadopago-preferences-per-store` `e6b036d`): `src/pages/api/webhooks/mercadopago/index.ts` (1038 lines) reads `MERCADOPAGO_ACCESS_TOKEN`/`MERCADOPAGO_WEBHOOK_SECRET` (`:125-126`), verifies the signature (`:231-400`, max age 300 s, future skew 30 s), registers the receipt (`:493`), fetches the payment with the global token (`:472-491`) and loads the attempt **by id only** (`:796`, `:846`) before `procesar_notificacion_intento_pago` (`:898`). **No test executes this handler** (only static source checks in `checkout-idempotency.test.mjs`), so G6-3 starts by pinning today's behavior.
+
+- **W1 — Characterize first.** Before changing behavior, a new `scripts/mercadopago-webhook-api.test.mjs` loads the real handler with mocked Supabase and `fetch` and pins today's responses: method and rate limit, invalid/stale/future signature → 401, duplicate delivery → absorbed, payment without `external_reference` (e.g. an in-store Point sale) → absorbed, unknown attempt → absorbed, approved → RPC called once, dev bypass and lookup fallback off when `NODE_ENV=production`.
+- **W2 — Shared core.** The processing moves to `src/lib/mercadoPagoWebhook.ts`, parameterized by the store context `{ empresaId, mpUserId, liveMode, accessToken, webhookSecret, previousWebhookSecret, acceptUnstampedAttempts }`. Both routes use it; the W1 tests keep passing unchanged.
+- **W3 — Per-store route** `src/pages/api/webhooks/mercadopago/[webhookKey].ts`:
+  1. `webhookKey` not matching `^[A-Za-z0-9_-]{43}$` → `404`, no database read; unknown key → `404`, nothing written.
+  2. Row `inactivo` → `200 { absorbed: true, reason: "tienda_inactiva" }`, receipt recorded with `empresa_id`.
+  3. Decrypt the row's secret and token with `MP_CREDENTIALS_PRIVATE_KEY_V<key_version>`; any failure → `503` with `Cache-Control: no-store` (Mercado Pago retries), nothing else written.
+  4. Signature verified with the store's secret, or with `previous_webhook_secret_enc` while `previous_secret_valid_until` is in the future; otherwise `401`.
+  5. Receipt registered with `empresa_id` (existing duplicate guards) **before** any absorb decision, so every authenticated delivery is auditable. (Refines the design order, which prechecked the body before the receipt.)
+  6. Body `user_id` / `live_mode` different from the row → absorbed `cuenta_no_coincide`.
+  7. Payment fetched with **this store's** token; a payment of another account fails to fetch → absorbed. Fetched `collector_id` ≠ `mp_user_id` or `live_mode` mismatch → absorbed `cuenta_no_coincide`.
+  8. Attempt loaded by `id = external_reference` **and** `empresa_id = store` **and** `mp_user_id = row.mp_user_id`; no match → absorbed `intento_de_otra_tienda`. Then the RPC, unchanged.
+- **W4 — Preferences point to the store's route.** `notification_url = ${APP_BASE_URL}/api/webhooks/mercadopago/<webhook_key>`; the credentials loader also reads `webhook_key` (never returned to the client or logged).
+- **W5 — Legacy route pinned to Raeyz.** `POST /api/webhooks/mercadopago` (no key) serves preferences created before W4. It uses the store named by `MP_LEGACY_WEBHOOK_EMPRESA_ID` (Raeyz's company id, not a secret): its row's credentials, and it additionally accepts attempts with `mp_user_id null` of that company. Missing variable or row → `503` no-store. `MERCADOPAGO_ACCESS_TOKEN` and `MERCADOPAGO_WEBHOOK_SECRET` are no longer read by any route; the variables stay in Vercel until the sunset (D6-b) only as a rollback path.
+- **W6 — Logs.** No token, secret, ciphertext, `webhook_key` or private key in any log line; trace lines carry `empresa_id`.
+- **W7 — Two-store test matrix** (mocked Mercado Pago, no network): every case of the sandbox table above, plus malformed and unknown keys, inactive store, decryption failure, previous secret inside and after its window, legacy route with an unstamped Raeyz attempt (processed) and with an attempt of another store (absorbed), legacy route without its variable (503).
+- **W8 — Docs.** Runbook: set `MP_LEGACY_WEBHOOK_EMPRESA_ID` in Production, configure each store's webhook URL and secret in its Mercado Pago application, single production window for G6-1 + G6-2 + G6-3, and the sunset of the global variables. README operator section updated.
+
+## Tasks (G6-3)
+
+| ID | Specs | Route | Commit |
+|---|---|---|---|
+| T9 | W1 | characterization tests of the current handler (must pass on today's code) | — |
+| T10 | W2, W3, W6 | shared core + per-store route + two-store matrix | — |
+| T11 | W4, W5 | preferences to the store route + legacy route pinned to Raeyz | — |
+| T12 | W7, W8 | remaining matrix cases, runbook and README; independent verify + review per assess | — |
+
 ## Log
 
 - **L1** (user, 2026-11-02): "Autorizo el merge del PR #50, adoptar D1 (credenciales cifradas por comercio) como decisión arquitectónica y preparar Gate 6 exclusivamente como documentación y diseño." … "P1 y la implementación de Gate 6 quedan pendientes de autorización. Sin cambios productivos adicionales."
@@ -251,3 +283,4 @@ Scope: preferences use the store's own credentials; the cart and the panel show 
 - **L24** (native review 2, user decision "Revisión nueva del rango corregido"): lineage `review-2daeca53f28b708f` (tier high, lenses risk + reliability) on `1fe6514..9afe583` (12 files, 1157 lines) → **approved**; acknowledgement completed (authority burned). Non-blocking findings, later work: R1-001 WARNING `intento-pago.ts:511-513` (account guard); R1-002 SUGGESTION `intento-pago.ts:265-280` (credentials load); R3-409-no-store-header WARNING `intento-pago.ts:271-280` (the 409 path does not set `Cache-Control: no-store`); R3-null-stamp-unproved WARNING `scripts/payment-attempt-api.test.mjs:466-479` (the null-stamp test does not assert that `mp_user_id` is written). Plus the verifier's SUGGESTION: foreign-account tests for recover and reconcile modes. The provider returned locations and severities only; the readings are the orchestrator's.
 - **L25** (slice boundary): G6-2 is about 1150 lines over two code commits plus a correction; kept as one reviewed unit because preferences, cart message and panel status share the same contract, split into separate commits.
 - **L26** (user, 2026-11-03: "Corregir las 3 observaciones + push y PR"): follow-ups from review 2 fixed in `959ff19`. RED: `scripts/payment-attempt-api.test.mjs` 19/22 — the two `pagos_no_configurados` cases lacked `Cache-Control: no-store`, and the reuse case with `mp_user_id null` wrote no stamp (a real gap against P3, not only a test gap: a ready reused preference never recorded the account). New foreign-account cases for recover and reconcile passed from the start (the single guard already covered them; now pinned). GREEN: 22/22; payment suites 78/78; pure 439/439; `mercadopago-credentials-db` 7/7, `checkout-idempotency-db` 3/3; `tsc`, ESLint, `git diff --check` clean. Fix: no-store on every credentials failure; conditional stamp `update … .is("mp_user_id", null)` in the reuse path, 409 `mercadopago_preference_conflict` if it does not apply. `gentle_review assess` on `dff1bf7..959ff19` (2 files, 40 lines): medium, no review due (`under_budget`).
+- **L27** (user, 2026-11-03: "si, adelante" to: docs PR of the rollout runbook, then G6-3 specs): PR #57 opened (runbook). G6-3 specified (W1–W8, T9–T12) on branch `feat/mercadopago-webhook-per-store`, stacked on G6-2 (`e6b036d`). Implementation not yet authorized. Recommendation recorded: a single production window for G6-1 + G6-2 + G6-3, and a fresh session for the implementation.
