@@ -250,7 +250,7 @@ Evidence (`feat/mercadopago-preferences-per-store` `e6b036d`): `src/pages/api/we
 
 | ID | Specs | Route | Commit |
 |---|---|---|---|
-| T9 | W1 | characterization tests of the current handler (must pass on today's code) | — |
+| T9 | W1 | characterization tests of the current handler (must pass on today's code) | `13ca6cd` |
 | T10 | W2, W3, W6 | shared core + per-store route + two-store matrix | — |
 | T11 | W4, W5 | preferences to the store route + legacy route pinned to Raeyz | — |
 | T12 | W7, W8 | remaining matrix cases, runbook and README; independent verify + review per assess | — |
@@ -286,3 +286,4 @@ Evidence (`feat/mercadopago-preferences-per-store` `e6b036d`): `src/pages/api/we
 - **L27** (user, 2026-11-03: "si, adelante" to: docs PR of the rollout runbook, then G6-3 specs): PR #57 opened (runbook). G6-3 specified (W1–W8, T9–T12) on branch `feat/mercadopago-webhook-per-store`, stacked on G6-2 (`e6b036d`). Implementation not yet authorized. Recommendation recorded: a single production window for G6-1 + G6-2 + G6-3, and a fresh session for the implementation.
 - **L28** (user, 2026-11-03): "autorizo" → "G6-3 en una sesión nueva (recomendado)". G6-3 implementation (T9–T12) is authorized, to start in a fresh session from T9 (characterization tests of the current webhook). Local only; no push, merge or production without a separate decision.
 - **L29** (user, 2026-11-03): "el dominio aun no lo compramos" and "el stock independiente de la tienda fisica que la de online". Recorded in Dependencies; work continues without waiting for the domain.
+- **L30** (worker, 2026-11-05, T9 / W1): `scripts/mercadopago-webhook-api.test.mjs` (71 subtests / 38 tests) pins today's handler with mocked Supabase and `fetch`, handler untouched (`git diff --stat src/` empty). Passes on current code; 14 temporary handler mutations (fallback/bypass in production, stale/future window, duplicate, missing external_reference, unknown attempt, state mapping, RPC twice, rate limit, method, signature compare, secret logged, snapshot id) each made it fail. Pure suites 510/510, `tsc`, ESLint, `git diff --check` clean. Not pinned: `MP_WEBHOOK_DEBUG_FULL`, mixed module-load/per-request env case, payment-id case quirk. Committed `13ca6cd`.
