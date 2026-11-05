@@ -174,6 +174,11 @@ function dependencies({
   fetchResult = null,
   lookupError = null,
   receiptInsertError = null,
+  // The receipts table: rows already stored, mutated by the handler's inserts
+  // and updates and shared between deliveries to model Mercado Pago retries.
+  receipts = [],
+  receiptReadError = null,
+  receiptReadThrows = null,
   intentoReadError = null,
   intentoReadThrows = null,
   intentoUpdateError = null,
@@ -190,6 +195,7 @@ function dependencies({
     order: [],
     credentialReads: [],
     receiptInserts: [],
+    receiptReads: [],
     receiptUpdates: [],
     attemptReads: [],
     attemptUpdates: [],
@@ -237,13 +243,43 @@ function dependencies({
           async insert(payload) {
             calls.order.push("receipt.insert");
             calls.receiptInserts.push(payload);
-            return { error: receiptInsertError };
+            if (receiptInsertError) return { error: receiptInsertError };
+            const clash = receipts.some((row) => row.x_request_id === payload.x_request_id)
+              ? "ux_mp_webhook_recepcion_x_request_id"
+              : payload.provider_event_id !== null && receipts.some((row) => row.provider_event_id === payload.provider_event_id)
+                ? "ux_mp_webhook_recepcion_provider_event_id"
+                : null;
+            if (clash) {
+              return { error: { code: "23505", message: `duplicate key value violates unique constraint "${clash}"` } };
+            }
+            receipts.push({ ...payload, estado: "recibido", detalle: null });
+            return { error: null };
+          },
+          select(columns) {
+            const filters = [];
+            const builder = {
+              eq(column, value) { filters.push([column, value]); return builder; },
+              async maybeSingle() {
+                calls.order.push("receipt.read");
+                calls.receiptReads.push({ columns, filters });
+                if (receiptReadThrows) throw receiptReadThrows;
+                if (receiptReadError) return { data: null, error: receiptReadError };
+                const row = receipts.find((candidate) => filters.every(([column, value]) => candidate[column] === value));
+                const selected = row && Object.fromEntries(columns.split(",").map((column) => [column.trim(), row[column.trim()]]));
+                return { data: selected ?? null, error: null };
+              },
+            };
+            return builder;
           },
           update(values) {
             return {
               async eq(column, value) {
                 calls.order.push("receipt.update");
                 calls.receiptUpdates.push({ estado: values.estado, detalle: values.detalle, processedAt: typeof values.procesado_en, column, value });
+                for (const row of receipts.filter((candidate) => candidate[column] === value)) {
+                  row.estado = values.estado;
+                  row.detalle = values.detalle;
+                }
                 return { error: null };
               },
             };
@@ -311,6 +347,7 @@ function dependencies({
 
   return {
     calls,
+    receipts,
     mockedFetch,
     mocks: {
       "@supabase/supabase-js": {
@@ -398,7 +435,14 @@ async function deliver({ req, env, routeFile = ROUTE_FILE, ...dependencyOptions 
     await handler(req, res);
     return captured;
   });
-  return { status: res.statusCode, body: res.payload, headers: res.headers, calls: deps.calls, logs };
+  return {
+    status: res.statusCode,
+    body: res.payload,
+    headers: res.headers,
+    calls: deps.calls,
+    receipts: deps.receipts.map((row) => ({ ...row })),
+    logs,
+  };
 }
 
 // Everything observable about one delivery, with empty defaults so each case
@@ -411,6 +455,7 @@ function effects(result) {
     clients: result.calls.clients.length,
     credentialReads: result.calls.credentialReads.map(({ filters }) => filters),
     receiptInserts: result.calls.receiptInserts,
+    receiptReads: result.calls.receiptReads.map(({ filters }) => filters),
     receiptUpdates: result.calls.receiptUpdates.map(({ estado, detalle }) => ({ estado, detalle })),
     attemptReads: result.calls.attemptReads.map(({ filters }) => filters),
     attemptUpdates: result.calls.attemptUpdates.map(({ filters, external_id: externalId }) => ({ filters, externalId })),
@@ -427,6 +472,7 @@ function expected(overrides) {
     clients: 1,
     credentialReads: [],
     receiptInserts: [],
+    receiptReads: [],
     receiptUpdates: [],
     attemptReads: [],
     attemptUpdates: [],
@@ -437,6 +483,13 @@ function expected(overrides) {
 }
 
 const keyRead = (target) => [[["webhook_key", target.webhookKey]]];
+
+// The read of the receipt a duplicate collided with: by the colliding column,
+// scoped to the store's company.
+const duplicateReadFilters = (column, target = STORE_A) => [
+  [column, column === "x_request_id" ? REQUEST_ID : String(EVENT_ID)],
+  ["empresa_id", target.empresaId],
+];
 
 function receiptFor(target, overrides = {}) {
   return {
@@ -966,7 +1019,7 @@ test("W3.5 every absorb decision after authentication leaves a receipt with empr
   }
 });
 
-test("W3.5 a duplicate delivery is absorbed by the existing guards: no fetch, no attempt access, no RPC", async (t) => {
+test("W3.5 a duplicate whose existing receipt cannot be found for the store is absorbed by the existing guards: no fetch, no attempt access, no RPC", async (t) => {
   for (const constraint of ["ux_mp_webhook_recepcion_x_request_id", "ux_mp_webhook_recepcion_provider_event_id"]) {
     await t.test(constraint, async () => {
       const result = await deliver({ ...SCENARIOS.duplicate(), receiptInsertError: { code: "23505", message: `duplicate key value violates unique constraint "${constraint}"` } });
@@ -974,6 +1027,7 @@ test("W3.5 a duplicate delivery is absorbed by the existing guards: no fetch, no
         body: { ok: true, absorbed: true, reason: "duplicate_delivery", paymentId: STORE_A.paymentId },
         credentialReads: keyRead(STORE_A),
         receiptInserts: [receiptFor(STORE_A)],
+        receiptReads: [duplicateReadFilters(constraint.includes("provider_event_id") ? "provider_event_id" : "x_request_id")],
       }));
       const [registration] = result.logs.filter((entry) => entry.args[0] === "[mp-webhook] receipt_registration").map((entry) => entry.args[1].registration);
       assert.equal(registration.reason, constraint.includes("provider_event_id") ? "duplicate_provider_event_id" : "duplicate_x_request_id");
@@ -1035,17 +1089,23 @@ test("W3.7 the payment is fetched once with THIS store's token, never another's"
   }
 });
 
-test("W3.7 a valid delivery of B carrying A's payment id fails to fetch with B's token and is absorbed, nothing changes", async () => {
+test("W3.7 a valid delivery of B carrying A's payment id fails to fetch with B's token and answers 502 (retryable, receipt left as error), nothing else changes", async () => {
   const result = await deliver(SCENARIOS.foreignPaymentId());
-  assert.deepEqual(effects(result), absorbedAfterReceipt(STORE_B, "payment_lookup_failed", {
+  assert.deepEqual(effects(result), expected({
+    status: 502,
+    body: { error: "payment_lookup_failed", detail: `MercadoPago GET /v1/payments/${STORE_A.paymentId} failed: 404` },
+    credentialReads: keyRead(STORE_B),
     receiptInserts: [receiptFor(STORE_B, { payment_id: STORE_A.paymentId })],
+    receiptUpdates: [{ estado: "error", detalle: "payment_lookup_failed" }],
     fetches: [fetchOf(STORE_B, STORE_A.paymentId)],
   }));
   assert.deepEqual(result.calls.order, ["credentials.read", "receipt.insert", "fetch", "receipt.update"]);
 });
 
-test("W3.7 a lookup failure that is not 'not found' answers 502 so Mercado Pago retries, and is marked as error", async (t) => {
+test("W3.7 every payment lookup failure, 404 and 403 included, answers 502 so Mercado Pago retries, and is marked as error", async (t) => {
   const cases = {
+    "HTTP 404 (a just-created payment may not be visible yet)": { req: delivery(STORE_A), fetchResult: () => ({ ok: false, status: 404, async text() { return "not found"; } }) },
+    "HTTP 403": { req: delivery(STORE_A), fetchResult: () => ({ ok: false, status: 403, async text() { return "forbidden"; } }) },
     "HTTP 500": SCENARIOS.fetchFailure(),
     "HTTP 401 (token rejected)": { req: delivery(STORE_A), fetchResult: () => ({ ok: false, status: 401, async text() { return "unauthorized"; } }) },
     "HTTP 429": { req: delivery(STORE_A), fetchResult: () => ({ ok: false, status: 429, async text() { return "slow down"; } }) },
@@ -1727,12 +1787,13 @@ test("W5 a body or a payment of another seller account or mode is absorbed cuent
   }
 });
 
-test("W5 a duplicate delivery is absorbed by the existing guards", async () => {
+test("W5 a duplicate whose existing receipt cannot be found for the store is absorbed by the existing guards", async () => {
   const result = await legacyDeliver({ ...SCENARIOS.duplicate(), req: legacyDelivery(STORE_A) });
   assert.deepEqual(effects(result), expected({
     body: { ok: true, absorbed: true, reason: "duplicate_delivery", paymentId: STORE_A.paymentId },
     credentialReads: legacyRead(),
     receiptInserts: [receiptFor(STORE_A)],
+    receiptReads: [duplicateReadFilters("x_request_id")],
   }));
 });
 
@@ -1779,4 +1840,391 @@ test("W5 logs: no token, secret, ciphertext, webhook_key or private key appears 
     assert.equal(result.logs.some((entry) => entry.args[0] === "[mp-webhook] signature_compare_full"), false, name);
   }
   assert.ok(lines > 30, `expected the matrix to produce log lines, got ${lines}`);
+});
+
+// --- T13 retryable failures stay retryable ------------------------------------
+// The receipt is recorded before the payment is fetched and the unique indexes
+// on x_request_id / provider_event_id ignore its estado, so a retry after a
+// 502/500/409 must find the unfinished receipt and process the delivery
+// instead of being answered as a duplicate. 'recibido' and 'error' are
+// unfinished; 'procesado' and 'absorbido' are terminal. The receipts table is
+// shared between the deliveries of one case, as it is in the database.
+
+const ORIGINAL_REQUEST_ID = "req-original-0001";
+
+const ROUTES = {
+  "per-store route": {
+    deliver: (options) => deliver(options),
+    request: () => delivery(STORE_A),
+    credentialReads: () => keyRead(STORE_A),
+    attemptReads: () => attemptRead(STORE_A),
+  },
+  "legacy route": {
+    deliver: (options) => legacyDeliver(options),
+    request: () => legacyDelivery(STORE_A),
+    credentialReads: () => legacyRead(),
+    attemptReads: () => legacyAttemptRead(),
+  },
+};
+
+// How a delivery can collide with an existing receipt, and which receipt
+// identifies it afterwards.
+const COLLISIONS = {
+  "same x-request-id": { requestId: REQUEST_ID, column: "x_request_id" },
+  "same provider event id under another request id": { requestId: ORIGINAL_REQUEST_ID, column: "provider_event_id" },
+};
+
+const OUTCOME = "intento_aprobado_y_consolidado";
+
+function storedReceipt(target, { estado, detalle = null, requestId = REQUEST_ID, empresaId = target.empresaId }) {
+  return { ...receiptFor(target, { x_request_id: requestId, empresa_id: empresaId }), estado, detalle };
+}
+
+const receiptRow = (requestId, estado, detalle, empresaId = STORE_A.empresaId) => ({
+  x_request_id: requestId,
+  provider_event_id: String(EVENT_ID),
+  empresa_id: empresaId,
+  estado,
+  detalle,
+});
+
+const receiptTable = (result) => result.receipts.map(({ x_request_id: requestId, estado, detalle, empresa_id: empresaId }) => (
+  receiptRow(requestId, estado, detalle, empresaId)
+));
+
+// Delivery whose receipt is already recorded: processed or not, the insert is
+// attempted (and rejected) exactly once and the colliding receipt is read once.
+const afterDuplicate = (column) => ({
+  receiptInserts: [receiptFor(STORE_A)],
+  receiptReads: [duplicateReadFilters(column)],
+});
+
+const duplicateBody = { ok: true, absorbed: true, reason: "duplicate_delivery", paymentId: STORE_A.paymentId };
+
+function duplicateEffects(route, column) {
+  return expected({ body: duplicateBody, credentialReads: route.credentialReads(), ...afterDuplicate(column) });
+}
+
+// Effects of a delivery that was fetched, correlated and processed.
+function routeProcessed(route, overrides = {}) {
+  return processedEffects(STORE_A, { credentialReads: route.credentialReads(), attemptReads: route.attemptReads(), ...overrides });
+}
+
+// Effects of a delivery that stopped before an attempt was read.
+function routeStopped(route, overrides = {}) {
+  return expected({ credentialReads: route.credentialReads(), receiptInserts: [receiptFor(STORE_A)], ...overrides });
+}
+
+const DUPLICATE_ORDER = ["credentials.read", "receipt.insert", "receipt.read"];
+
+test("T13 a duplicate of a terminal receipt is answered duplicate_delivery and nothing is fetched, read, written or processed", async (t) => {
+  for (const [routeName, route] of Object.entries(ROUTES)) {
+    for (const [collision, { requestId, column }] of Object.entries(COLLISIONS)) {
+      for (const [estado, detalle] of [["procesado", OUTCOME], ["absorbido", "payment_status_ignored"]]) {
+        await t.test(`${routeName}: ${estado}, ${collision}`, async () => {
+          const receipts = [storedReceipt(STORE_A, { estado, detalle, requestId })];
+          const result = await route.deliver({ req: route.request(), receipts });
+          assert.deepEqual(effects(result), duplicateEffects(route, column));
+          assert.deepEqual(result.calls.order, DUPLICATE_ORDER);
+          assert.deepEqual(receiptTable(result), [receiptRow(requestId, estado, detalle)]);
+        });
+      }
+    }
+  }
+});
+
+test("T13 the colliding receipt is read by the colliding column, scoped to the store, selecting only what the decision needs", async () => {
+  const receipts = [storedReceipt(STORE_A, { estado: "procesado", detalle: OUTCOME })];
+  const result = await deliver({ req: delivery(STORE_A), receipts });
+  assert.deepEqual(result.calls.receiptReads, [{
+    columns: "x_request_id, estado",
+    filters: [["x_request_id", REQUEST_ID], ["empresa_id", STORE_A.empresaId]],
+  }]);
+});
+
+test("T13 a duplicate of an unfinished receipt (recibido or error) is processed once to completion on the existing receipt, with no second insert", async (t) => {
+  for (const [routeName, route] of Object.entries(ROUTES)) {
+    for (const [collision, { requestId, column }] of Object.entries(COLLISIONS)) {
+      for (const [estado, detalle] of [["recibido", null], ["error", "payment_lookup_failed"]]) {
+        await t.test(`${routeName}: ${estado}, ${collision}`, async () => {
+          const receipts = [storedReceipt(STORE_A, { estado, detalle, requestId })];
+          const result = await route.deliver({ req: route.request(), receipts });
+          assert.deepEqual(effects(result), routeProcessed(route, {
+            ...afterDuplicate(column),
+            receiptUpdates: [{ estado: "procesado", detalle: OUTCOME }],
+          }));
+          assert.deepEqual(result.calls.order, [
+            "credentials.read", "receipt.insert", "receipt.read", "fetch", "attempt.read", "attempt.update", "rpc", "receipt.update",
+          ]);
+          assert.deepEqual(
+            result.calls.receiptUpdates.map(({ column: updated, value }) => [updated, value]),
+            [["x_request_id", requestId]],
+            "the existing receipt is the one updated, found by its own request id",
+          );
+          assert.deepEqual(receiptTable(result), [receiptRow(requestId, "procesado", OUTCOME)]);
+        });
+      }
+    }
+  }
+});
+
+test("T13 an unfinished receipt reprocessed and then absorbed ends terminal, keyed by the existing receipt", async (t) => {
+  const cases = {
+    "payment of another seller account": {
+      payments: paymentsWith(STORE_A, { collector_id: STORE_B.mpUserId }),
+      stopped: { body: absorbed("cuenta_no_coincide"), fetches: [fetchOf(STORE_A)], receiptUpdates: [{ estado: "absorbido", detalle: "cuenta_no_coincide" }] },
+      detalle: "cuenta_no_coincide",
+    },
+    "payment status without internal meaning": {
+      payments: paymentsWith(STORE_A, { status: "pending" }),
+      processed: { body: absorbed("payment_status_ignored"), rpc: [], receiptUpdates: [{ estado: "absorbido", detalle: "payment_status_ignored" }] },
+      detalle: "payment_status_ignored",
+    },
+  };
+  for (const [routeName, route] of Object.entries(ROUTES)) {
+    for (const [name, { payments, stopped, processed, detalle }] of Object.entries(cases)) {
+      await t.test(`${routeName}: ${name}`, async () => {
+        const receipts = [storedReceipt(STORE_A, { estado: "error", detalle: "payment_lookup_failed", requestId: ORIGINAL_REQUEST_ID })];
+        const result = await route.deliver({ req: route.request(), receipts, payments });
+        const shared = afterDuplicate("provider_event_id");
+        assert.deepEqual(effects(result), processed
+          ? routeProcessed(route, { ...shared, ...processed })
+          : routeStopped(route, { ...shared, ...stopped }));
+        assert.deepEqual(receiptTable(result), [receiptRow(ORIGINAL_REQUEST_ID, "absorbido", detalle)]);
+      });
+    }
+  }
+});
+
+test("T13 a duplicate whose receipt belongs to another store, to no store, or cannot be read is absorbed as a duplicate and never processed", async (t) => {
+  const cases = {
+    "receipt of another store (same request id)": {
+      receipts: [storedReceipt(STORE_B, { estado: "recibido" })],
+      column: "x_request_id",
+      decision: { decision: "absorb_not_found", receiptEstado: null, readError: null },
+    },
+    "unfinished receipt of another store (same event id)": {
+      receipts: [storedReceipt(STORE_B, { estado: "error", detalle: "rpc_failed", requestId: ORIGINAL_REQUEST_ID })],
+      column: "provider_event_id",
+      decision: { decision: "absorb_not_found", receiptEstado: null, readError: null },
+    },
+    "receipt from before empresa_id existed": {
+      receipts: [storedReceipt(STORE_A, { estado: "recibido", empresaId: null })],
+      column: "x_request_id",
+      decision: { decision: "absorb_not_found", receiptEstado: null, readError: null },
+    },
+    "the read answers an error": {
+      receipts: [storedReceipt(STORE_A, { estado: "error", detalle: "rpc_failed" })],
+      receiptReadError: { message: "read boom" },
+      column: "x_request_id",
+      decision: { decision: "absorb_read_failed", receiptEstado: null, readError: "read boom" },
+      level: "error",
+    },
+    "the read throws": {
+      receipts: [storedReceipt(STORE_A, { estado: "error", detalle: "rpc_failed" })],
+      receiptReadThrows: new Error("client exploded"),
+      column: "x_request_id",
+      decision: { decision: "absorb_read_failed", receiptEstado: null, readError: "client exploded" },
+      level: "error",
+    },
+  };
+  for (const [routeName, route] of Object.entries(ROUTES)) {
+    for (const [name, { column, decision, level = "log", ...options }] of Object.entries(cases)) {
+      await t.test(`${routeName}: ${name}`, async () => {
+        const before = options.receipts.map((row) => ({ ...row }));
+        const result = await route.deliver({ req: route.request(), ...options });
+        assert.deepEqual(effects(result), duplicateEffects(route, column));
+        assert.deepEqual(result.calls.order, DUPLICATE_ORDER);
+        assert.deepEqual(
+          result.receipts,
+          before,
+          "the receipt that is not this store's (or could not be read) is left exactly as it was",
+        );
+        assert.deepEqual(
+          result.logs.filter((entry) => entry.args[0] === "[mp-webhook] receipt_duplicate").map((entry) => [entry.level, entry.args[1]]),
+          [[level, { traceId: REQUEST_ID, empresaId: STORE_A.empresaId, paymentId: STORE_A.paymentId, reason: `duplicate_${column}`, ...decision }]],
+        );
+        assert.ok(!util.inspect(result.logs, { depth: 10 }).includes(STORE_B.empresaId), "the other store's company id is never logged");
+      });
+    }
+  }
+});
+
+test("T13 the duplicate decision is logged with the company, the reason and the receipt's estado", async () => {
+  const terminal = await deliver({ req: delivery(STORE_A), receipts: [storedReceipt(STORE_A, { estado: "absorbido", detalle: "cuenta_no_coincide" })] });
+  const unfinished = await deliver({ req: delivery(STORE_A), receipts: [storedReceipt(STORE_A, { estado: "error", detalle: "rpc_failed" })] });
+  const line = (result) => result.logs.filter((entry) => entry.args[0] === "[mp-webhook] receipt_duplicate").map((entry) => [entry.level, entry.args[1]]);
+  assert.deepEqual(line(terminal), [["log", {
+    traceId: REQUEST_ID, empresaId: STORE_A.empresaId, paymentId: STORE_A.paymentId,
+    reason: "duplicate_x_request_id", decision: "absorb_terminal", receiptEstado: "absorbido", readError: null,
+  }]]);
+  assert.deepEqual(line(unfinished), [["log", {
+    traceId: REQUEST_ID, empresaId: STORE_A.empresaId, paymentId: STORE_A.paymentId,
+    reason: "duplicate_x_request_id", decision: "reprocess", receiptEstado: "error", readError: null,
+  }]]);
+});
+
+const lookupFailure = (status) => () => ({ ok: false, status, async text() { return "upstream"; } });
+const lookupBody = (detail) => ({ error: "payment_lookup_failed", detail });
+const lookupStatusBody = (status) => lookupBody(`MercadoPago GET /v1/payments/${STORE_A.paymentId} failed: ${status}`);
+
+// Every response that tells Mercado Pago to retry. `effects` is what the first
+// delivery does; `estado`/`detalle` is the receipt it leaves (never terminal).
+const RETRYABLE_FAILURES = {
+  "payment fetch answers 404 (a just-created payment may not be visible yet)": {
+    options: { fetchResult: lookupFailure(404) },
+    effects: (route) => routeStopped(route, { status: 502, body: lookupStatusBody(404), receiptUpdates: [{ estado: "error", detalle: "payment_lookup_failed" }], fetches: [fetchOf(STORE_A)] }),
+    detalle: "payment_lookup_failed",
+  },
+  "payment fetch answers 403": {
+    options: { fetchResult: lookupFailure(403) },
+    effects: (route) => routeStopped(route, { status: 502, body: lookupStatusBody(403), receiptUpdates: [{ estado: "error", detalle: "payment_lookup_failed" }], fetches: [fetchOf(STORE_A)] }),
+    detalle: "payment_lookup_failed",
+  },
+  "payment fetch answers 500": {
+    options: { fetchResult: lookupFailure(500) },
+    effects: (route) => routeStopped(route, { status: 502, body: lookupStatusBody(500), receiptUpdates: [{ estado: "error", detalle: "payment_lookup_failed" }], fetches: [fetchOf(STORE_A)] }),
+    detalle: "payment_lookup_failed",
+  },
+  "payment fetch fails on the network": {
+    options: { fetchResult: () => { throw new Error("network down"); } },
+    effects: (route) => routeStopped(route, { status: 502, body: lookupBody("network down"), receiptUpdates: [{ estado: "error", detalle: "payment_lookup_failed" }], fetches: [fetchOf(STORE_A)] }),
+    detalle: "payment_lookup_failed",
+  },
+  "attempt read fails": {
+    options: { intentoReadError: { message: "read boom" } },
+    effects: (route) => routeStopped(route, {
+      status: 500,
+      body: { error: "db_read_failed", detail: "read boom" },
+      receiptUpdates: [{ estado: "error", detalle: "db_read_failed" }],
+      attemptReads: route.attemptReads(),
+      fetches: [fetchOf(STORE_A)],
+    }),
+    detalle: "db_read_failed",
+  },
+  "snapshot update fails": {
+    options: { intentoUpdateError: { message: "update boom" } },
+    effects: (route) => routeProcessed(route, {
+      status: 500,
+      body: { error: "db_update_failed", detail: "update boom" },
+      receiptUpdates: [{ estado: "error", detalle: "db_update_failed" }],
+      rpc: [],
+    }),
+    detalle: "db_update_failed",
+  },
+  "RPC fails": {
+    options: { rpcError: { message: "rpc boom" } },
+    effects: (route) => routeProcessed(route, { status: 500, body: { error: "rpc_failed", detail: "rpc boom" }, receiptUpdates: [{ estado: "error", detalle: "rpc_failed" }] }),
+    detalle: "rpc_failed",
+  },
+  "RPC answers nothing": {
+    options: { rpcData: [] },
+    effects: (route) => routeProcessed(route, { status: 500, body: { error: "rpc_without_result" }, receiptUpdates: [{ estado: "error", detalle: "rpc_without_result" }] }),
+    detalle: "rpc_without_result",
+  },
+  "RPC approves but does not consolidate (409)": {
+    options: { rpcData: [rpcRow(STORE_A, "intento_aprobado_no_consolidado", false)] },
+    effects: (route) => routeProcessed(route, {
+      status: 409,
+      body: {
+        error: "payment_approved_not_consolidated",
+        detail: "intento_aprobado_no_consolidado",
+        consolidacion_codigo: "consolidado",
+        pedido_estado_final: "pagado",
+        intento_pago_consolidado_id: STORE_A.attemptId,
+      },
+      receiptUpdates: [{ estado: "error", detalle: "rpc_semantic_failure:intento_aprobado_no_consolidado" }],
+    }),
+    detalle: "rpc_semantic_failure:intento_aprobado_no_consolidado",
+  },
+  "RPC semantic failure (409)": {
+    options: { rpcData: [rpcRow(STORE_A, "intento_inexistente", false)] },
+    effects: (route) => routeProcessed(route, {
+      status: 409,
+      body: { error: "rpc_semantic_failure", detail: "intento_inexistente" },
+      receiptUpdates: [{ estado: "error", detalle: "rpc_semantic_failure:intento_inexistente" }],
+    }),
+    detalle: "rpc_semantic_failure:intento_inexistente",
+  },
+  "unexpected exception during processing": {
+    options: { intentoReadThrows: new Error("client exploded") },
+    effects: (route) => routeStopped(route, {
+      status: 500,
+      body: { error: "webhook_processing_failed", detail: "client exploded" },
+      receiptUpdates: [{ estado: "error", detalle: "webhook_processing_failed" }],
+      attemptReads: route.attemptReads(),
+      fetches: [fetchOf(STORE_A)],
+    }),
+    detalle: "webhook_processing_failed",
+  },
+  "the receipt itself cannot be written (no receipt exists yet)": {
+    options: { receiptInsertError: { code: "XX000", message: "disk full" } },
+    effects: (route) => routeStopped(route, { status: 500, body: { error: "webhook_receipt_registration_failed", detail: "disk full" } }),
+    detalle: null,
+  },
+};
+
+test("T13 every retryable response leaves the receipt unfinished, the retry processes the delivery once, and the next delivery is a duplicate", async (t) => {
+  for (const [routeName, route] of Object.entries(ROUTES)) {
+    for (const [name, failure] of Object.entries(RETRYABLE_FAILURES)) {
+      await t.test(`${routeName}: ${name}`, async () => {
+        const receipts = [];
+        const noReceipt = failure.detalle === null;
+
+        const first = await route.deliver({ req: route.request(), receipts, ...failure.options });
+        assert.deepEqual(effects(first), failure.effects(route));
+        assert.ok([409, 500, 502].includes(first.status), "the first answer asks Mercado Pago to retry");
+        assert.deepEqual(receiptTable(first), noReceipt ? [] : [receiptRow(REQUEST_ID, "error", failure.detalle)]);
+
+        const second = await route.deliver({ req: route.request(), receipts });
+        assert.deepEqual(
+          effects(second),
+          routeProcessed(route, noReceipt ? {} : afterDuplicate("x_request_id")),
+          "the retry is processed through the normal path, not answered as a duplicate",
+        );
+        assert.equal(second.status, 200);
+        assert.deepEqual(receiptTable(second), [receiptRow(REQUEST_ID, "procesado", OUTCOME)], "one receipt, now terminal");
+
+        const third = await route.deliver({ req: route.request(), receipts });
+        assert.deepEqual(effects(third), duplicateEffects(route, "x_request_id"));
+        assert.deepEqual(receiptTable(third), [receiptRow(REQUEST_ID, "procesado", OUTCOME)]);
+      });
+    }
+  }
+});
+
+test("T13 a retry that ends absorbed leaves the receipt terminal, so the delivery after it is a duplicate even if the payment would now process", async (t) => {
+  for (const [routeName, route] of Object.entries(ROUTES)) {
+    await t.test(routeName, async () => {
+      const receipts = [];
+
+      const first = await route.deliver({ req: route.request(), receipts, fetchResult: lookupFailure(404) });
+      assert.equal(first.status, 502);
+      assert.deepEqual(receiptTable(first), [receiptRow(REQUEST_ID, "error", "payment_lookup_failed")]);
+
+      const second = await route.deliver({ req: route.request(), receipts, payments: paymentsWith(STORE_A, { collector_id: STORE_B.mpUserId }) });
+      assert.deepEqual(effects(second), routeStopped(route, {
+        ...afterDuplicate("x_request_id"),
+        body: absorbed("cuenta_no_coincide"),
+        receiptUpdates: [{ estado: "absorbido", detalle: "cuenta_no_coincide" }],
+        fetches: [fetchOf(STORE_A)],
+      }));
+      assert.deepEqual(receiptTable(second), [receiptRow(REQUEST_ID, "absorbido", "cuenta_no_coincide")]);
+
+      const third = await route.deliver({ req: route.request(), receipts });
+      assert.deepEqual(effects(third), duplicateEffects(route, "x_request_id"));
+      assert.deepEqual(receiptTable(third), [receiptRow(REQUEST_ID, "absorbido", "cuenta_no_coincide")]);
+    });
+  }
+});
+
+test("T13 an inactive store still absorbs a duplicate without reading or updating any receipt", async () => {
+  const receipts = [storedReceipt(STORE_A, { estado: "error", detalle: "rpc_failed" })];
+  const result = await deliver({ ...SCENARIOS.inactive(), receipts });
+  assert.deepEqual(effects(result), expected({
+    body: absorbed("tienda_inactiva"),
+    credentialReads: keyRead(STORE_A),
+    receiptInserts: [receiptFor(STORE_A)],
+  }));
+  assert.deepEqual(receiptTable(result), [receiptRow(REQUEST_ID, "error", "rpc_failed")]);
 });

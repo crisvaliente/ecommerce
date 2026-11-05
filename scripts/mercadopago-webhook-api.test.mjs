@@ -137,6 +137,10 @@ function dependencies({
   payment = approvedPayment(),
   fetchResult = null,
   receiptInsertError = null,
+  // The receipts table: rows already stored, mutated by the handler's inserts
+  // and updates and shared between deliveries to model Mercado Pago retries.
+  receipts = [],
+  receiptReadError = null,
   intentoRow = { id: INTENTO_ID },
   intentoReadError = null,
   intentoUpdateError = null,
@@ -149,6 +153,7 @@ function dependencies({
     order: [],
     credentialReads: [],
     receiptInserts: [],
+    receiptReads: [],
     receiptUpdates: [],
     intentoReads: [],
     intentoFilters: [],
@@ -178,13 +183,42 @@ function dependencies({
           async insert(payload) {
             calls.order.push("receipt.insert");
             calls.receiptInserts.push(payload);
-            return { error: receiptInsertError };
+            if (receiptInsertError) return { error: receiptInsertError };
+            const clash = receipts.some((row) => row.x_request_id === payload.x_request_id)
+              ? "ux_mp_webhook_recepcion_x_request_id"
+              : payload.provider_event_id !== null && receipts.some((row) => row.provider_event_id === payload.provider_event_id)
+                ? "ux_mp_webhook_recepcion_provider_event_id"
+                : null;
+            if (clash) {
+              return { error: { code: "23505", message: `duplicate key value violates unique constraint "${clash}"` } };
+            }
+            receipts.push({ ...payload, estado: "recibido", detalle: null });
+            return { error: null };
+          },
+          select(columns) {
+            const filters = [];
+            const builder = {
+              eq(column, value) { filters.push([column, value]); return builder; },
+              async maybeSingle() {
+                calls.order.push("receipt.read");
+                calls.receiptReads.push({ columns, filters });
+                if (receiptReadError) return { data: null, error: receiptReadError };
+                const row = receipts.find((candidate) => filters.every(([column, value]) => candidate[column] === value));
+                const selected = row && Object.fromEntries(columns.split(",").map((column) => [column.trim(), row[column.trim()]]));
+                return { data: selected ?? null, error: null };
+              },
+            };
+            return builder;
           },
           update(values) {
             return {
               async eq(column, value) {
                 calls.order.push("receipt.update");
                 calls.receiptUpdates.push({ values, column, value });
+                for (const row of receipts.filter((candidate) => candidate[column] === value)) {
+                  row.estado = values.estado;
+                  row.detalle = values.detalle;
+                }
                 return { error: null };
               },
             };
@@ -240,6 +274,7 @@ function dependencies({
 
   return {
     calls,
+    receipts,
     mockedFetch,
     mocks: {
       "@supabase/supabase-js": {
@@ -307,7 +342,14 @@ async function deliver({ req = request(), env, ...dependencyOptions } = {}) {
     await handler(req, res);
     return captured;
   });
-  return { status: res.statusCode, body: res.payload, headers: res.headers, calls: deps.calls, logs };
+  return {
+    status: res.statusCode,
+    body: res.payload,
+    headers: res.headers,
+    calls: deps.calls,
+    receipts: deps.receipts.map((row) => ({ ...row })),
+    logs,
+  };
 }
 
 function logged(result, message) {
@@ -510,7 +552,7 @@ test("W1 payment id: a validly signed notification without a payment id is absor
 
 // --- Receipt and duplicates --------------------------------------------------
 
-test("W1 duplicate delivery: a unique violation on the receipt is absorbed before any payment fetch, DB write or RPC", async (t) => {
+test("W1 duplicate delivery: a unique violation whose existing receipt cannot be found for the store is absorbed before any payment fetch, DB write or RPC", async (t) => {
   for (const [name, message] of [
     ["same x-request-id", 'duplicate key value violates unique constraint "ux_mp_webhook_recepcion_x_request_id"'],
     ["same provider event id", 'duplicate key value violates unique constraint "ux_mp_webhook_recepcion_provider_event_id"'],
@@ -521,7 +563,7 @@ test("W1 duplicate delivery: a unique violation on the receipt is absorbed befor
         status: 200,
         body: { ok: true, absorbed: true, reason: "duplicate_delivery", paymentId: PAYMENT_ID },
       });
-      assert.deepEqual(result.calls.order, ["receipt.insert"]);
+      assert.deepEqual(result.calls.order, ["receipt.insert", "receipt.read"]);
       assert.equal(result.calls.fetches.length, 0);
       assert.equal(result.calls.rpc.length, 0);
       assert.equal(result.calls.intentoUpdates.length, 0);
@@ -603,16 +645,20 @@ test("W1 fetch: a Mercado Pago error answers 502 (without the upstream body), ma
   assert.equal(result.calls.rpc.length, 0);
 });
 
-test("W5 fetch: a payment Mercado Pago cannot show to the pinned store's token (404/403) is absorbed, reads no attempt", async (t) => {
+test("T13 fetch: a 404/403 for the payment answers 502 (retryable), marks the receipt as error and reads no attempt", async (t) => {
   for (const status of [404, 403]) {
     await t.test(String(status), async () => {
       const result = await deliver({
         fetchResult: () => ({ ok: false, status, async text() { return "not found" }, async json() { return {}; } }),
       });
-      assert.deepEqual(outcome(result), { status: 200, body: { ok: true, absorbed: true, reason: "payment_lookup_failed" } });
+      assert.deepEqual(outcome(result), {
+        status: 502,
+        body: { error: "payment_lookup_failed", detail: `MercadoPago GET /v1/payments/${PAYMENT_ID} failed: ${status}` },
+      });
       assert.deepEqual(result.calls.order, ["receipt.insert", "fetch", "receipt.update"]);
-      assert.equal(result.calls.receiptUpdates[0].values.estado, "absorbido");
+      assert.equal(result.calls.receiptUpdates[0].values.estado, "error");
       assert.equal(result.calls.receiptUpdates[0].values.detalle, "payment_lookup_failed");
+      assert.equal(result.calls.intentoReads.length, 0);
       assert.equal(result.calls.rpc.length, 0);
     });
   }
@@ -1036,4 +1082,306 @@ test("W1 logs: neither the access token nor the webhook secret appears in any lo
     assert.ok(!text.includes(ACCESS_TOKEN), "access token is not logged");
     assert.ok(!text.includes(WEBHOOK_SECRET), "webhook secret is not logged");
   }
+});
+
+// --- T13 retryable failures stay retryable ------------------------------------
+// The receipt is recorded before the payment is fetched and its unique indexes
+// ignore estado, so a retry after a 502/500/409 must find the unfinished
+// receipt ('recibido' or 'error') and process the delivery; only a terminal
+// one ('procesado' or 'absorbido') is a duplicate. The receipts table is shared
+// between the deliveries of one case, as it is in the database.
+
+const ORIGINAL_REQUEST_ID = "req-original-0001";
+const EVENT_ID = "987654";
+const OUTCOME = "intento_aprobado_y_consolidado";
+const COLLISIONS = {
+  "same x-request-id": { requestId: REQUEST_ID, column: "x_request_id", value: REQUEST_ID },
+  "same provider event id under another request id": { requestId: ORIGINAL_REQUEST_ID, column: "provider_event_id", value: EVENT_ID },
+};
+
+const storedReceipt = ({ estado, detalle = null, requestId = REQUEST_ID, empresaId = LEGACY_EMPRESA_ID }) => ({
+  provider_event_id: EVENT_ID,
+  x_request_id: requestId,
+  payment_id: PAYMENT_ID,
+  empresa_id: empresaId,
+  estado,
+  detalle,
+});
+
+const receiptRow = (requestId, estado, detalle, empresaId = LEGACY_EMPRESA_ID) => ({
+  provider_event_id: EVENT_ID,
+  x_request_id: requestId,
+  payment_id: PAYMENT_ID,
+  empresa_id: empresaId,
+  estado,
+  detalle,
+});
+
+const tableOf = (result) => result.receipts.map(({ provider_event_id: eventId, x_request_id: requestId, payment_id: paymentId, empresa_id: empresaId, estado, detalle }) => ({
+  provider_event_id: eventId, x_request_id: requestId, payment_id: paymentId, empresa_id: empresaId, estado, detalle,
+}));
+
+const duplicateReads = ({ column, value }) => [[[column, value], ["empresa_id", LEGACY_EMPRESA_ID]]];
+const DUPLICATE_BODY = { ok: true, absorbed: true, reason: "duplicate_delivery", paymentId: PAYMENT_ID };
+const PROCESSED_ORDER = ["receipt.insert", "receipt.read", "fetch", "intento.read", "intento.update", "rpc", "receipt.update"];
+
+// Every side effect of one delivery, so each case states what must not happen.
+function observed(result) {
+  return {
+    outcome: outcome(result),
+    order: result.calls.order,
+    receiptInserts: result.calls.receiptInserts.length,
+    receiptReads: result.calls.receiptReads.map(({ filters }) => filters),
+    receiptUpdates: result.calls.receiptUpdates.map(({ values, column, value }) => [values.estado, values.detalle, column, value]),
+    fetches: result.calls.fetches.length,
+    intentoReads: result.calls.intentoReads.length,
+    intentoUpdates: result.calls.intentoUpdates.length,
+    rpc: result.calls.rpc.length,
+  };
+}
+
+const duplicateObserved = (collision) => ({
+  outcome: { status: 200, body: DUPLICATE_BODY },
+  order: ["receipt.insert", "receipt.read"],
+  receiptInserts: 1,
+  receiptReads: duplicateReads(collision),
+  receiptUpdates: [],
+  fetches: 0,
+  intentoReads: 0,
+  intentoUpdates: 0,
+  rpc: 0,
+});
+
+test("T13 a duplicate of a terminal receipt is answered duplicate_delivery and nothing is fetched, read, written or processed", async (t) => {
+  for (const [collision, details] of Object.entries(COLLISIONS)) {
+    for (const [estado, detalle] of [["procesado", OUTCOME], ["absorbido", "payment_status_ignored"]]) {
+      await t.test(`${estado}, ${collision}`, async () => {
+        const result = await deliver({ receipts: [storedReceipt({ estado, detalle, requestId: details.requestId })] });
+        assert.deepEqual(observed(result), duplicateObserved(details));
+        assert.deepEqual(tableOf(result), [receiptRow(details.requestId, estado, detalle)]);
+      });
+    }
+  }
+});
+
+test("T13 the colliding receipt is read by the colliding column, scoped to the pinned store, selecting only what the decision needs", async () => {
+  const result = await deliver({ receipts: [storedReceipt({ estado: "procesado", detalle: OUTCOME })] });
+  assert.deepEqual(result.calls.receiptReads, [{
+    columns: "x_request_id, estado",
+    filters: [["x_request_id", REQUEST_ID], ["empresa_id", LEGACY_EMPRESA_ID]],
+  }]);
+});
+
+test("T13 a duplicate of an unfinished receipt (recibido or error) is processed once to completion on the existing receipt, with no second insert", async (t) => {
+  for (const [collision, details] of Object.entries(COLLISIONS)) {
+    for (const [estado, detalle] of [["recibido", null], ["error", "payment_lookup_failed"]]) {
+      await t.test(`${estado}, ${collision}`, async () => {
+        const result = await deliver({ receipts: [storedReceipt({ estado, detalle, requestId: details.requestId })] });
+        assert.deepEqual(observed(result), {
+          outcome: { status: 200, body: processedBody() },
+          order: PROCESSED_ORDER,
+          receiptInserts: 1,
+          receiptReads: duplicateReads(details),
+          receiptUpdates: [["procesado", OUTCOME, "x_request_id", details.requestId]],
+          fetches: 1,
+          intentoReads: 1,
+          intentoUpdates: 1,
+          rpc: 1,
+        });
+        assert.deepEqual(tableOf(result), [receiptRow(details.requestId, "procesado", OUTCOME)]);
+      });
+    }
+  }
+});
+
+test("T13 a duplicate whose receipt belongs to another store, to no store, or cannot be read is absorbed as a duplicate and never processed", async (t) => {
+  const OTHER_EMPRESA_ID = "22222222-2222-4222-8222-222222222222";
+  const cases = {
+    "receipt of another store": { receipts: [storedReceipt({ estado: "recibido", empresaId: OTHER_EMPRESA_ID })] },
+    "unfinished receipt of another store under the same event id": {
+      receipts: [storedReceipt({ estado: "error", detalle: "rpc_failed", requestId: ORIGINAL_REQUEST_ID, empresaId: OTHER_EMPRESA_ID })],
+      collision: COLLISIONS["same provider event id under another request id"],
+    },
+    "receipt from before empresa_id existed": { receipts: [storedReceipt({ estado: "recibido", empresaId: null })] },
+    "the read answers an error": { receipts: [storedReceipt({ estado: "error", detalle: "rpc_failed" })], receiptReadError: { message: "read boom" } },
+  };
+  for (const [name, { collision = COLLISIONS["same x-request-id"], ...options }] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const before = options.receipts.map((row) => ({ ...row }));
+      const result = await deliver(options);
+      assert.deepEqual(observed(result), duplicateObserved(collision));
+      assert.deepEqual(result.receipts, before, "the receipt that is not this store's (or could not be read) is left exactly as it was");
+      assert.ok(!JSON.stringify(result.logs).includes(OTHER_EMPRESA_ID), "the other store's company id is never logged");
+    });
+  }
+});
+
+function processedBody() {
+  return {
+    ok: true,
+    absorbed: true,
+    reason: "payment_processed",
+    payment_id: PAYMENT_ID,
+    intento_pago_id: INTENTO_ID,
+    mp_status: "approved",
+    signature_verified: true,
+    fallback_used: false,
+    verification_mode: "signature",
+    rpc: RPC_APPROVED,
+  };
+}
+
+const lookupFailure = (status) => () => ({ ok: false, status, async text() { return "upstream"; }, async json() { return {}; } });
+const lookupStatusBody = (status) => ({ error: "payment_lookup_failed", detail: `MercadoPago GET /v1/payments/${PAYMENT_ID} failed: ${status}` });
+const semanticRow = (code) => ({ ...RPC_APPROVED, ok: false, codigo_resultado: code });
+
+// Every response that tells Mercado Pago to retry, with the first delivery's
+// observable effects and the receipt it leaves (never terminal).
+const RETRYABLE_FAILURES = {
+  "payment fetch answers 404 (a just-created payment may not be visible yet)": {
+    options: { fetchResult: lookupFailure(404) },
+    outcome: { status: 502, body: lookupStatusBody(404) },
+    order: ["receipt.insert", "fetch", "receipt.update"],
+    detalle: "payment_lookup_failed",
+  },
+  "payment fetch answers 403": {
+    options: { fetchResult: lookupFailure(403) },
+    outcome: { status: 502, body: lookupStatusBody(403) },
+    order: ["receipt.insert", "fetch", "receipt.update"],
+    detalle: "payment_lookup_failed",
+  },
+  "payment fetch answers 500": {
+    options: { fetchResult: lookupFailure(500) },
+    outcome: { status: 502, body: lookupStatusBody(500) },
+    order: ["receipt.insert", "fetch", "receipt.update"],
+    detalle: "payment_lookup_failed",
+  },
+  "payment fetch fails on the network": {
+    options: { fetchResult: () => { throw new Error("network down"); } },
+    outcome: { status: 502, body: { error: "payment_lookup_failed", detail: "network down" } },
+    order: ["receipt.insert", "fetch", "receipt.update"],
+    detalle: "payment_lookup_failed",
+  },
+  "attempt read fails": {
+    options: { intentoReadError: { message: "read boom" } },
+    outcome: { status: 500, body: { error: "db_read_failed", detail: "read boom" } },
+    order: ["receipt.insert", "fetch", "intento.read", "receipt.update"],
+    detalle: "db_read_failed",
+  },
+  "snapshot update fails": {
+    options: { intentoUpdateError: { message: "update boom" } },
+    outcome: { status: 500, body: { error: "db_update_failed", detail: "update boom" } },
+    order: ["receipt.insert", "fetch", "intento.read", "intento.update", "receipt.update"],
+    detalle: "db_update_failed",
+  },
+  "RPC fails": {
+    options: { rpcError: { message: "rpc boom" } },
+    outcome: { status: 500, body: { error: "rpc_failed", detail: "rpc boom" } },
+    order: ["receipt.insert", "fetch", "intento.read", "intento.update", "rpc", "receipt.update"],
+    detalle: "rpc_failed",
+  },
+  "RPC answers nothing": {
+    options: { rpcData: [] },
+    outcome: { status: 500, body: { error: "rpc_without_result" } },
+    order: ["receipt.insert", "fetch", "intento.read", "intento.update", "rpc", "receipt.update"],
+    detalle: "rpc_without_result",
+  },
+  "RPC approves but does not consolidate (409)": {
+    options: { rpcData: [semanticRow("intento_aprobado_no_consolidado")] },
+    outcome: {
+      status: 409,
+      body: {
+        error: "payment_approved_not_consolidated",
+        detail: "intento_aprobado_no_consolidado",
+        consolidacion_codigo: "consolidado",
+        pedido_estado_final: "pagado",
+        intento_pago_consolidado_id: INTENTO_ID,
+      },
+    },
+    order: ["receipt.insert", "fetch", "intento.read", "intento.update", "rpc", "receipt.update"],
+    detalle: "rpc_semantic_failure:intento_aprobado_no_consolidado",
+  },
+  "RPC semantic failure (409)": {
+    options: { rpcData: [semanticRow("estado_invalido")] },
+    outcome: { status: 409, body: { error: "rpc_semantic_failure", detail: "estado_invalido" } },
+    order: ["receipt.insert", "fetch", "intento.read", "intento.update", "rpc", "receipt.update"],
+    detalle: "rpc_semantic_failure:estado_invalido",
+  },
+  "the receipt itself cannot be written (no receipt exists yet)": {
+    options: { receiptInsertError: { code: "XX000", message: "disk full" } },
+    outcome: { status: 500, body: { error: "webhook_receipt_registration_failed", detail: "disk full" } },
+    order: ["receipt.insert"],
+    detalle: null,
+  },
+};
+
+test("T13 every retryable response leaves the receipt unfinished, the retry processes the delivery once, and the next delivery is a duplicate", async (t) => {
+  const same = COLLISIONS["same x-request-id"];
+  for (const [name, failure] of Object.entries(RETRYABLE_FAILURES)) {
+    await t.test(name, async () => {
+      const receipts = [];
+      const noReceipt = failure.detalle === null;
+      const failed = failure.order.includes("receipt.update");
+
+      const first = await deliver({ receipts, ...failure.options });
+      assert.deepEqual(observed(first), {
+        outcome: failure.outcome,
+        order: failure.order,
+        receiptInserts: 1,
+        receiptReads: [],
+        receiptUpdates: failed ? [["error", failure.detalle, "x_request_id", REQUEST_ID]] : [],
+        fetches: failure.order.filter((step) => step === "fetch").length,
+        intentoReads: failure.order.filter((step) => step === "intento.read").length,
+        intentoUpdates: failure.order.filter((step) => step === "intento.update").length,
+        rpc: failure.order.filter((step) => step === "rpc").length,
+      });
+      assert.ok([409, 500, 502].includes(first.status), "the first answer asks Mercado Pago to retry");
+      assert.deepEqual(tableOf(first), noReceipt ? [] : [receiptRow(REQUEST_ID, "error", failure.detalle)]);
+
+      const second = await deliver({ receipts });
+      assert.deepEqual(observed(second), {
+        outcome: { status: 200, body: processedBody() },
+        order: noReceipt ? PROCESSED_ORDER.filter((step) => step !== "receipt.read") : PROCESSED_ORDER,
+        receiptInserts: 1,
+        receiptReads: noReceipt ? [] : duplicateReads(same),
+        receiptUpdates: [["procesado", OUTCOME, "x_request_id", REQUEST_ID]],
+        fetches: 1,
+        intentoReads: 1,
+        intentoUpdates: 1,
+        rpc: 1,
+      }, "the retry is processed through the normal path, not answered as a duplicate");
+      assert.deepEqual(tableOf(second), [receiptRow(REQUEST_ID, "procesado", OUTCOME)], "one receipt, now terminal");
+
+      const third = await deliver({ receipts });
+      assert.deepEqual(observed(third), duplicateObserved(same));
+      assert.deepEqual(tableOf(third), [receiptRow(REQUEST_ID, "procesado", OUTCOME)]);
+    });
+  }
+});
+
+test("T13 a retry that ends absorbed leaves the receipt terminal, so the delivery after it is a duplicate even if the payment would now process", async () => {
+  const same = COLLISIONS["same x-request-id"];
+  const receipts = [];
+
+  const first = await deliver({ receipts, fetchResult: lookupFailure(404) });
+  assert.equal(first.status, 502);
+  assert.deepEqual(tableOf(first), [receiptRow(REQUEST_ID, "error", "payment_lookup_failed")]);
+
+  const second = await deliver({ receipts, payment: approvedPayment({ collector_id: 999 }) });
+  assert.deepEqual(observed(second), {
+    outcome: { status: 200, body: { ok: true, absorbed: true, reason: "cuenta_no_coincide" } },
+    order: ["receipt.insert", "receipt.read", "fetch", "receipt.update"],
+    receiptInserts: 1,
+    receiptReads: duplicateReads(same),
+    receiptUpdates: [["absorbido", "cuenta_no_coincide", "x_request_id", REQUEST_ID]],
+    fetches: 1,
+    intentoReads: 0,
+    intentoUpdates: 0,
+    rpc: 0,
+  });
+  assert.deepEqual(tableOf(second), [receiptRow(REQUEST_ID, "absorbido", "cuenta_no_coincide")]);
+
+  const third = await deliver({ receipts });
+  assert.deepEqual(observed(third), duplicateObserved(same));
+  assert.deepEqual(tableOf(third), [receiptRow(REQUEST_ID, "absorbido", "cuenta_no_coincide")]);
 });
