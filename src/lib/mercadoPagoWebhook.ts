@@ -1,11 +1,13 @@
 import type { NextApiRequest, NextApiResponse } from "next";
 import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { openCredential } from "./mercadoPagoCredentials.ts";
 
-// Shared processing of a Mercado Pago payment notification, parameterized by
-// the store it belongs to. The legacy route (global credentials, no store) and
-// the per-store route both call it. See odd/tasks/mercadopago-per-store.md,
-// "W2 — Shared core" and "W3 — Per-store route".
+// Shared processing of a Mercado Pago payment notification, always on behalf
+// of one store. The per-store route (store from its webhook key) and the legacy
+// route (store pinned by MP_LEGACY_WEBHOOK_EMPRESA_ID) both call it. See
+// odd/tasks/mercadopago-per-store.md, "W2 — Shared core", "W3 — Per-store
+// route" and "W5 — Legacy route pinned to Raeyz".
 
 type MpWebhookBody = {
   action?: string;
@@ -18,6 +20,8 @@ type MpWebhookBody = {
     status?: string | null;
     status_detail?: string | null;
     external_reference?: string | null;
+    collector_id?: string | number | null;
+    live_mode?: boolean | null;
   };
   date_created?: string;
   id?: string | number;
@@ -103,7 +107,6 @@ type ApiOk =
         | "duplicate_delivery"
         | "payment_lookup_failed"
         | "payment_without_external_reference"
-        | "payment_not_correlatable"
         | "payment_status_ignored"
         | "tienda_inactiva"
         | "cuenta_no_coincide"
@@ -131,14 +134,12 @@ type ApiErr = {
   intento_pago_consolidado_id?: string | null;
 };
 
-// The store a notification is processed for. `empresaId: null` is the legacy
-// (global credentials) context: nothing is filtered by store or account.
-// Otherwise `mpUserId` and `liveMode` are required and every account, payment
-// and attempt check is scoped to that store.
+// The store a notification is processed for: every account, payment and
+// attempt check is scoped to its company and seller account.
 export type MercadoPagoStoreContext = {
-  empresaId: string | null;
-  mpUserId: number | null;
-  liveMode: boolean | null;
+  empresaId: string;
+  mpUserId: number;
+  liveMode: boolean;
   accessToken: string;
   webhookSecret: string;
   // Only set while the store's previous secret is still inside its window.
@@ -174,8 +175,6 @@ class MpPaymentLookupError extends Error {
 }
 
 function assertStoreContext(store: MercadoPagoStoreContext): void {
-  if (store.empresaId === null) return;
-
   if (
     !Number.isSafeInteger(store.mpUserId) ||
     store.mpUserId <= 0 ||
@@ -185,10 +184,9 @@ function assertStoreContext(store: MercadoPagoStoreContext): void {
   }
 }
 
-// Fields every trace line of a store-scoped delivery carries. Legacy lines
-// keep their exact shape.
-function companyScope(store: Pick<MercadoPagoStoreContext, "empresaId">): { empresaId?: string } {
-  return store.empresaId === null ? {} : { empresaId: store.empresaId };
+// Field every trace line of a resolved store carries.
+function companyScope(store: Pick<MercadoPagoStoreContext, "empresaId">): { empresaId: string } {
+  return { empresaId: store.empresaId };
 }
 
 function getSingleQueryValue(
@@ -445,19 +443,6 @@ function validateMpWebhookSignature(
     );
   const signatureMatch = currentSecretMatch || previousSecretMatch;
 
-  // The full computed signature is a debugging aid for the legacy route only.
-  if (store.empresaId === null && process.env.MP_WEBHOOK_DEBUG_FULL === "true") {
-    console.log("[mp-webhook] signature_compare_full", {
-      xSignatureRaw: xSignatureValue,
-      xRequestIdRaw: xRequestIdValue,
-      tsParsed: ts,
-      v1Raw: v1,
-      calculated,
-      manifest,
-      signatureMatch,
-    });
-  }
-
   console.log("[mp-webhook] signature_compare", {
     ...scope,
     tsParsed: ts,
@@ -536,6 +521,8 @@ function getMockPaymentFromBody(body: MpWebhookBody): MpPaymentResponse | null {
     status: mock.status ?? null,
     status_detail: mock.status_detail ?? null,
     external_reference: mock.external_reference?.trim() ?? null,
+    collector_id: mock.collector_id ?? null,
+    live_mode: mock.live_mode ?? null,
   };
 }
 
@@ -556,7 +543,7 @@ function mapMpStatusToInternal(
 
 async function fetchMpPayment(paymentId: string, accessToken: string): Promise<MpPaymentResponse> {
   if (!accessToken) {
-    throw new Error("Missing MERCADOPAGO_ACCESS_TOKEN");
+    throw new Error("Missing access token");
   }
 
   const resp = await fetch(`https://api.mercadopago.com/v1/payments/${paymentId}`, {
@@ -605,7 +592,7 @@ async function updateWebhookReceiptStatus(
   xRequestId: string | null,
   estado: "procesado" | "absorbido" | "error",
   detalle: string,
-  scope: { empresaId?: string } = {}
+  scope: { empresaId: string }
 ): Promise<void> {
   if (!xRequestId) return;
 
@@ -750,7 +737,6 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
   assertStoreContext(store);
 
   const scope = companyScope(store);
-  const scoped = store.empresaId !== null;
   const body = (req.body ?? {}) as MpWebhookBody;
   const paymentId = resolveWebhookPaymentId(req, body);
 
@@ -839,8 +825,8 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
 
   const supabase = createSupabaseClient();
 
-  // Absorbs a delivery of a store-scoped route and records why on its receipt.
-  async function absorbScoped(reason: "cuenta_no_coincide" | "intento_de_otra_tienda" | "payment_lookup_failed") {
+  // Absorbs a delivery and records why on its receipt.
+  async function absorbWithReason(reason: "cuenta_no_coincide" | "intento_de_otra_tienda" | "payment_lookup_failed") {
     await updateWebhookReceiptStatus(supabase, signatureResult.xRequestId, "absorbido", reason, scope);
 
     console.log("[mp-webhook] absorbed", {
@@ -867,7 +853,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
         signature_ts: signatureResult.tsUnix,
         trace_id: traceId,
         verification_mode: "signature",
-        ...(store.empresaId === null ? {} : { empresa_id: store.empresaId }),
+        empresa_id: store.empresaId,
       });
 
       console.log("[mp-webhook] receipt_registration", {
@@ -896,8 +882,8 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       }
     }
 
-    if (scoped && !accountMatchesNotification(store, body)) {
-      return await absorbScoped("cuenta_no_coincide");
+    if (!accountMatchesNotification(store, body)) {
+      return await absorbWithReason("cuenta_no_coincide");
     }
 
     let mpPayment: MpPaymentResponse;
@@ -924,12 +910,12 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       } catch (err) {
         // A store's token can only read its own account's payments: Mercado
         // Pago answers "not found" for anyone else's payment id.
-        if (scoped && err instanceof MpPaymentLookupError && (err.status === 404 || err.status === 403)) {
-          return await absorbScoped("payment_lookup_failed");
+        if (err instanceof MpPaymentLookupError && (err.status === 404 || err.status === 403)) {
+          return await absorbWithReason("payment_lookup_failed");
         }
 
-        // A scoped route never echoes or logs the upstream error body.
-        const detail = scoped && err instanceof MpPaymentLookupError
+        // The upstream error body is never echoed or logged.
+        const detail = err instanceof MpPaymentLookupError
           ? `MercadoPago GET /v1/payments/${paymentId} failed: ${err.status}`
           : err instanceof Error ? err.message : "unknown_error";
 
@@ -958,8 +944,8 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       }
     }
 
-    if (scoped && !accountMatchesPayment(store, mpPayment)) {
-      return await absorbScoped("cuenta_no_coincide");
+    if (!accountMatchesPayment(store, mpPayment)) {
+      return await absorbWithReason("cuenta_no_coincide");
     }
 
     const externalId = String(mpPayment.id);
@@ -1017,17 +1003,14 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       });
     }
 
-    let attemptQuery = supabase
+    const ownAttemptQuery = supabase
       .from("intento_pago")
       .select("id")
-      .eq("id", externalReference);
-
-    if (scoped) {
-      attemptQuery = attemptQuery.eq("empresa_id", store.empresaId);
-      attemptQuery = store.acceptUnstampedAttempts
-        ? attemptQuery.or(`mp_user_id.is.null,mp_user_id.eq.${store.mpUserId}`)
-        : attemptQuery.eq("mp_user_id", store.mpUserId);
-    }
+      .eq("id", externalReference)
+      .eq("empresa_id", store.empresaId);
+    const attemptQuery = store.acceptUnstampedAttempts
+      ? ownAttemptQuery.or(`mp_user_id.is.null,mp_user_id.eq.${store.mpUserId}`)
+      : ownAttemptQuery.eq("mp_user_id", store.mpUserId);
 
     const { data: existingIntent, error: existingIntentErr } = await attemptQuery.maybeSingle();
 
@@ -1056,32 +1039,12 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     }
 
     if (!existingIntent) {
-      if (scoped) {
-        return await absorbScoped("intento_de_otra_tienda");
-      }
-
-      await updateWebhookReceiptStatus(
-        supabase,
-        signatureResult.xRequestId,
-        "absorbido",
-        "payment_not_correlatable"
-      );
-
-      console.log("[mp-webhook] absorbed", {
-        traceId,
-        reason: "payment_not_correlatable",
-        externalReference,
-      });
-      return res.status(200).json({
-        ok: true,
-        absorbed: true,
-        reason: "payment_not_correlatable",
-      });
+      return await absorbWithReason("intento_de_otra_tienda");
     }
 
     const nowIso = new Date().toISOString();
 
-    let snapshotUpdate = supabase
+    const { error: updateErr } = await supabase
       .from("intento_pago")
       .update({
         external_id: externalId,
@@ -1089,13 +1052,8 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
         ultimo_evento_tipo: body.action ?? "payment.webhook",
         ultimo_evento_payload: mpPayment, // snapshot confirmado del pago
       })
-      .eq("id", externalReference);
-
-    if (scoped) {
-      snapshotUpdate = snapshotUpdate.eq("empresa_id", store.empresaId);
-    }
-
-    const { error: updateErr } = await snapshotUpdate;
+      .eq("id", externalReference)
+      .eq("empresa_id", store.empresaId);
 
     console.log("[mp-webhook] snapshot_update", {
       traceId,
@@ -1294,4 +1252,155 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       detail,
     });
   }
+}
+
+// --- Store resolution shared by the per-store route and the legacy route -----
+
+export type MercadoPagoStoreRow = {
+  empresa_id: string;
+  mp_user_id: number;
+  live_mode: boolean;
+  access_token_enc: string;
+  webhook_secret_enc: string;
+  previous_webhook_secret_enc: string | null;
+  previous_secret_valid_until: string | null;
+  key_version: number;
+  estado: "activo" | "inactivo";
+};
+
+export type MercadoPagoStoreRowFilter = { column: "webhook_key" | "empresa_id"; value: string };
+
+type StoreSecrets =
+  | { ok: true; accessToken: string | null; webhookSecret: string; previousWebhookSecret: string | null }
+  | { ok: false; reason: "key_missing" | "decryption_failed" };
+
+const STORE_ROW_COLUMNS =
+  "empresa_id, mp_user_id, live_mode, access_token_enc, webhook_secret_enc, previous_webhook_secret_enc, previous_secret_valid_until, key_version, estado";
+
+export async function loadMercadoPagoStoreRow(
+  supabase: SupabaseClient,
+  filter: MercadoPagoStoreRowFilter
+): Promise<{ ok: true; row: MercadoPagoStoreRow | null } | { ok: false }> {
+  try {
+    const { data, error } = await supabase
+      .from("empresa_mercadopago")
+      .select(STORE_ROW_COLUMNS)
+      .eq(filter.column, filter.value)
+      .maybeSingle();
+
+    if (error) return { ok: false };
+    return { ok: true, row: (data as MercadoPagoStoreRow | null) ?? null };
+  } catch {
+    return { ok: false };
+  }
+}
+
+// Mercado Pago retries a 503, so a lookup that failed is never a silent drop.
+export function respondStoreLookupFailed(res: NextApiResponse, traceId: string) {
+  console.error("[mp-webhook] store_lookup_failed", { traceId });
+  res.setHeader("Cache-Control", "no-store");
+  return res.status(503).json({ error: "store_lookup_failed" });
+}
+
+// The access token is opened only for stores that fetch payments; an inactive
+// store needs just its webhook secrets to authenticate a delivery.
+function openStoreSecrets(row: MercadoPagoStoreRow, options: { withAccessToken: boolean }): StoreSecrets {
+  const privateKeyPem = process.env[`MP_CREDENTIALS_PRIVATE_KEY_V${row.key_version}`];
+  if (!privateKeyPem) return { ok: false, reason: "key_missing" };
+
+  const open = (sealed: string, field: "access_token" | "webhook_secret") =>
+    openCredential({
+      privateKeyPem,
+      sealed,
+      empresaId: row.empresa_id,
+      field,
+      keyVersion: row.key_version,
+    });
+  const previousSecretStillValid =
+    row.previous_webhook_secret_enc != null &&
+    Date.parse(row.previous_secret_valid_until ?? "") > Date.now();
+
+  try {
+    return {
+      ok: true,
+      accessToken: options.withAccessToken ? open(row.access_token_enc, "access_token") : null,
+      webhookSecret: open(row.webhook_secret_enc, "webhook_secret"),
+      previousWebhookSecret: previousSecretStillValid
+        ? open(row.previous_webhook_secret_enc as string, "webhook_secret")
+        : null,
+    };
+  } catch {
+    return { ok: false, reason: "decryption_failed" };
+  }
+}
+
+function respondSecretsUnavailable(params: {
+  res: NextApiResponse;
+  traceId: string;
+  empresaId: string;
+  active: boolean;
+  reason: "key_missing" | "decryption_failed";
+}) {
+  const { res, traceId, empresaId, reason } = params;
+
+  if (!params.active) {
+    // Nothing to deliver for a disabled store: absorb, no receipt, no retry.
+    console.warn("[mp-webhook] inactive_store_credentials_unavailable", { traceId, empresaId, reason });
+    return res.status(200).json({ ok: true, absorbed: true, reason: "tienda_inactiva" });
+  }
+
+  console.error("[mp-webhook] credentials_unavailable", { traceId, empresaId, reason });
+  res.setHeader("Cache-Control", "no-store");
+  return res.status(503).json({ error: "credentials_unavailable" });
+}
+
+// Processes a delivery for a resolved store row: opens its sealed secrets
+// (failing closed), absorbs an inactive store after authenticating the
+// delivery, and otherwise runs the shared processing with its credentials.
+export async function processStoreDelivery(params: {
+  req: NextApiRequest;
+  res: NextApiResponse<ApiOk | ApiErr>;
+  traceId: string;
+  supabase: SupabaseClient;
+  row: MercadoPagoStoreRow;
+  policy: MercadoPagoWebhookPolicy;
+  acceptUnstampedAttempts: boolean;
+}) {
+  const { req, res, traceId, supabase, row, policy } = params;
+  const active = row.estado === "activo";
+  const secrets = openStoreSecrets(row, { withAccessToken: active });
+
+  if (secrets.ok === false) {
+    return respondSecretsUnavailable({ res, traceId, empresaId: row.empresa_id, active, reason: secrets.reason });
+  }
+
+  if (!active) {
+    return absorbInactiveStoreDelivery({
+      req,
+      res,
+      traceId,
+      empresaId: row.empresa_id,
+      webhookSecret: secrets.webhookSecret,
+      previousWebhookSecret: secrets.previousWebhookSecret,
+      policy,
+      supabase,
+    });
+  }
+
+  return processMercadoPagoWebhook({
+    req,
+    res,
+    traceId,
+    store: {
+      empresaId: row.empresa_id,
+      mpUserId: Number(row.mp_user_id),
+      liveMode: row.live_mode,
+      accessToken: secrets.accessToken,
+      webhookSecret: secrets.webhookSecret,
+      previousWebhookSecret: secrets.previousWebhookSecret,
+      acceptUnstampedAttempts: params.acceptUnstampedAttempts,
+    },
+    policy,
+    createSupabaseClient: () => supabase,
+  });
 }

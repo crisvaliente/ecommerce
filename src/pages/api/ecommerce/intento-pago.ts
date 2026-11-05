@@ -333,9 +333,9 @@ export default async function handler(
     return res.status(500).json({ error: "unexpected_error" });
   }
 
-  // One platform webhook receives every store's notifications; the buyer
-  // returns to the store they bought from.
-  const notificationUrl = `${normalizeBaseUrl(APP_BASE_URL)}/api/webhooks/mercadopago`;
+  // Mercado Pago notifies the store's own webhook route; the buyer returns to
+  // the store they bought from.
+  const notificationUrl = `${normalizeBaseUrl(APP_BASE_URL)}/api/webhooks/mercadopago/${credentials.webhookKey}`;
   const backUrls = {
     success: buildCheckoutResultUrl({
       baseUrl: storeUrl,

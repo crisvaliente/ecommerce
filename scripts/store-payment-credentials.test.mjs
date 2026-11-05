@@ -6,7 +6,8 @@ import { loadStoreMercadoPagoCredentials } from "../src/lib/storePaymentCredenti
 
 const EMPRESA_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_EMPRESA_ID = "22222222-2222-4222-8222-222222222222";
-const SELECT_COLUMNS = "mp_user_id, live_mode, access_token_enc, key_version, estado";
+const WEBHOOK_KEY = "k".repeat(43);
+const SELECT_COLUMNS = "mp_user_id, live_mode, webhook_key, access_token_enc, key_version, estado";
 
 function fakeClient({ row = null, error = null } = {}) {
   const calls = { from: [], select: [], eq: [] };
@@ -48,6 +49,7 @@ test("returns the token, mp_user_id and live_mode for an active row", async () =
     row: {
       mp_user_id: 555,
       live_mode: true,
+      webhook_key: WEBHOOK_KEY,
       access_token_enc: accessTokenEnc,
       key_version: 1,
       estado: "activo",
@@ -65,6 +67,7 @@ test("returns the token, mp_user_id and live_mode for an active row", async () =
     accessToken: "ACCESS-TOKEN-123",
     mpUserId: 555,
     liveMode: true,
+    webhookKey: WEBHOOK_KEY,
   });
   assert.deepEqual(calls.from, ["empresa_mercadopago"]);
   assert.deepEqual(calls.select, [SELECT_COLUMNS]);
@@ -83,6 +86,7 @@ test("an inactive row answers 409 pagos_no_configurados", async () => {
     row: {
       mp_user_id: 555,
       live_mode: true,
+      webhook_key: WEBHOOK_KEY,
       access_token_enc: sealedToken({ pair }),
       key_version: 1,
       estado: "inactivo",
@@ -108,6 +112,7 @@ test("a missing private key for the row's version answers 503 key_missing", asyn
     row: {
       mp_user_id: 555,
       live_mode: true,
+      webhook_key: WEBHOOK_KEY,
       access_token_enc: sealedToken({ pair, keyVersion: 2 }),
       key_version: 2,
       estado: "activo",
@@ -128,6 +133,7 @@ test("the wrong key answers 503 decryption_failed", async () => {
     row: {
       mp_user_id: 555,
       live_mode: true,
+      webhook_key: WEBHOOK_KEY,
       access_token_enc: sealedToken({ pair }),
       key_version: 1,
       estado: "activo",
@@ -147,6 +153,7 @@ test("ciphertext sealed for another store (AAD mismatch) answers 503 decryption_
     row: {
       mp_user_id: 555,
       live_mode: true,
+      webhook_key: WEBHOOK_KEY,
       access_token_enc: sealedToken({ pair, empresaId: OTHER_EMPRESA_ID }),
       key_version: 1,
       estado: "activo",
@@ -160,7 +167,7 @@ test("ciphertext sealed for another store (AAD mismatch) answers 503 decryption_
   assert.deepEqual(result, { ok: false, status: 503, error: "pagos_no_disponibles", reason: "decryption_failed" });
 });
 
-test("the select asks only for the five documented columns filtered by empresa_id", async () => {
+test("the select asks only for the six documented columns filtered by empresa_id", async () => {
   const { client, calls } = fakeClient({ row: null });
   await loadStoreMercadoPagoCredentials({ client, empresaId: EMPRESA_ID, env: {} });
   assert.deepEqual(calls.select, [SELECT_COLUMNS]);
@@ -173,6 +180,7 @@ test("the returned object never contains the ciphertext or the key", async () =>
     row: {
       mp_user_id: 555,
       live_mode: false,
+      webhook_key: WEBHOOK_KEY,
       access_token_enc: sealedToken({ pair }),
       key_version: 1,
       estado: "activo",
@@ -184,7 +192,7 @@ test("the returned object never contains the ciphertext or the key", async () =>
     env: { MP_CREDENTIALS_PRIVATE_KEY_V1: pair.privateKeyPem },
   });
   assert.ok(result.ok);
-  assert.deepEqual(Object.keys(result).sort(), ["accessToken", "liveMode", "mpUserId", "ok"]);
+  assert.deepEqual(Object.keys(result).sort(), ["accessToken", "liveMode", "mpUserId", "ok", "webhookKey"]);
   assert.equal(JSON.stringify(result).includes(pair.privateKeyPem), false);
 });
 
@@ -194,6 +202,7 @@ test("never reads MERCADOPAGO_ACCESS_TOKEN", async () => {
     row: {
       mp_user_id: 555,
       live_mode: true,
+      webhook_key: WEBHOOK_KEY,
       access_token_enc: sealedToken({ pair }),
       key_version: 1,
       estado: "activo",
