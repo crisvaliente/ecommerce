@@ -19,9 +19,8 @@ SMOKE_ADMIN_PASSWORD=replace-with-a-local-smoke-password
 SMOKE_BUYER_EMAIL=buyer_smoke@local.test
 SMOKE_BUYER_PASSWORD=replace-with-a-local-smoke-password
 
-# Required only when Mercado Pago checkout/webhooks are exercised.
-MERCADOPAGO_ACCESS_TOKEN=
-MERCADOPAGO_WEBHOOK_SECRET=
+# Raeyz's company id (not a secret): store served by the legacy webhook route for preferences created before the per-store route.
+MP_LEGACY_WEBHOOK_EMPRESA_ID=
 
 # Local-only webhook diagnostics. Never enable bypasses in production.
 MP_WEBHOOK_DEV_MODE=0

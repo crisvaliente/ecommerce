@@ -9,32 +9,44 @@ Variables necesarias en `src/pages/api/ecommerce/intento-pago.ts`:
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY`
-- `MERCADOPAGO_ACCESS_TOKEN`
 - `APP_BASE_URL`
+- `MP_CREDENTIALS_PRIVATE_KEY_V<key_version>` (solo en Vercel Production; descifra el token de la tienda)
+
+El token de Mercado Pago ya no es una variable global: sale de la fila de la tienda en `public.empresa_mercadopago`. Una tienda sin fila activa responde `409 pagos_no_configurados`; si la fila no se puede leer o descifrar, `503 pagos_no_disponibles`.
 
 ### Webhook
 
-Variables necesarias en `src/pages/api/webhooks/mercadopago/index.ts`:
+Rutas:
+
+- por tienda: `src/pages/api/webhooks/mercadopago/[webhookKey].ts` → `POST /api/webhooks/mercadopago/<webhook_key>`
+- legacy: `src/pages/api/webhooks/mercadopago/index.ts` → `POST /api/webhooks/mercadopago` (preferences creadas antes de la ruta por tienda y sus notificaciones tardías)
+
+Variables necesarias en ambas:
 
 - `NEXT_PUBLIC_SUPABASE_URL`
 - `SUPABASE_SERVICE_ROLE_KEY`
-- `MERCADOPAGO_ACCESS_TOKEN`
-- `MERCADOPAGO_WEBHOOK_SECRET`
+- `MP_CREDENTIALS_PRIVATE_KEY_V<key_version>`
+
+Solo la ruta legacy:
+
+- `MP_LEGACY_WEBHOOK_EMPRESA_ID` (id de la empresa Raeyz, no es un secreto): la tienda cuya fila verifica y consulta pagos en esa ruta
+
+El secret y el token de cada tienda salen de su fila en `public.empresa_mercadopago`. `MERCADOPAGO_ACCESS_TOKEN` y `MERCADOPAGO_WEBHOOK_SECRET` ya no los lee ninguna ruta; se conservan en Vercel solo como rollback hasta el sunset de la ruta legacy (30 días sin tráfico en ella).
 
 ### Flags opcionales de desarrollo
 
-- `MP_WEBHOOK_DEV_MODE=1`
-- `MP_WEBHOOK_ALLOW_LOOKUP_FALLBACK=1`
+- `MP_WEBHOOK_DEV_MODE=1` y `MP_WEBHOOK_ALLOW_LOOKUP_FALLBACK=1`: solo ruta legacy, y nunca con `NODE_ENV=production`
 - `MP_WEBHOOK_MAX_SIGNATURE_AGE_SECONDS` (default `300`)
-- `MP_WEBHOOK_DEBUG_FULL=true` solo para diagnóstico puntual
 
 ## 2. Checklist de wiring funcional
 
 Antes de probar, verificar:
 
 - `APP_BASE_URL` apunta al host público correcto
-- la `notification_url` generada termina en `/api/webhooks/mercadopago`
-- Mercado Pago tiene configurado el secret correcto para la firma del webhook
+- la `notification_url` generada termina en `/api/webhooks/mercadopago/<webhook_key>` (la de la tienda que cobra)
+- la tienda tiene fila `activo` en `public.empresa_mercadopago` (`pnpm mp:credentials set`; imprime una sola vez el `Webhook path`)
+- la aplicación de Mercado Pago de cada tienda tiene configurada la URL de su `webhook_key` y el mismo secret que se cargó con `set`
+- `MP_LEGACY_WEBHOOK_EMPRESA_ID` está definido en Production
 - las migraciones de `intento_pago`, hardening del webhook y fases MP están aplicadas
 - existe reachability pública real del endpoint webhook
 
@@ -99,6 +111,7 @@ Mirar:
 - `estado`
 - `detalle`
 - `trace_id`
+- `empresa_id` (la tienda dueña de la ruta que recibió la entrega)
 - `procesado_en`
 
 ## 5. Checklist de validación manual
@@ -114,7 +127,7 @@ Mirar:
 ### Prueba de webhook
 
 - completar pago en sandbox o entorno controlado
-- verificar llegada de `POST /api/webhooks/mercadopago`
+- verificar llegada de `POST /api/webhooks/mercadopago/<webhook_key>`
 - verificar logs: `incoming`, `signature`, `payment_lookup`, `rpc`, `payment processed`
 - validar registro en `webhook_recepcion_mp`
 - validar transición final de `intento_pago` y `pedido`
@@ -138,7 +151,9 @@ Señales de alerta:
 
 - `invalid_webhook_signature`
 - `payment_lookup_failed`
-- `payment_not_correlatable`
+- `intento_de_otra_tienda`
+- `cuenta_no_coincide`
+- `credentials_unavailable` / `store_lookup_failed` (`503`)
 - `payment_approved_not_consolidated`
 - `rpc_semantic_failure`
 
