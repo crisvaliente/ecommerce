@@ -12,7 +12,7 @@ import {
   trackedInsert,
 } from "./lib/local-auth-fixtures.mjs";
 
-// Characterization of public PostgREST persistence, NOT handler/RPC delivery concurrency.
+// Public PostgREST receipt isolation, NOT handler/RPC delivery concurrency.
 // ALLOW_LOCAL_SUPABASE_MUTATIONS=1 node --test scripts/mercadopago-webhook-db.test.mjs
 const { service } = loadGuardedLocalSupabase();
 const receiptColumns = "id,empresa_id,x_request_id,provider_event_id,estado,verification_mode";
@@ -128,13 +128,19 @@ for (const [column, index] of [
   test(`W3.5: concurrent same ${column}, distinct other keys has exactly one winner`, async (t) => {
     await withFixture(t, async (f) => {
       const shared = randomUUID();
-      await persistAndCheck(t, Array.from({ length: 8 }, () => receipt(f, f.companies[0], { [column]: shared })), 1, index);
+      await persistAndCheck(t, Array.from({ length: 8 }, () => receipt(f, f.companies[0], { [column]: shared })), 1, `${index}_empresa`);
     });
   });
-  test(`W7: CURRENT global ${column} uniqueness collides across companies (known risk)`, async (t) => {
+  test(`S2: concurrent legacy NULL-company ${column} has one winner`, async (t) => {
     await withFixture(t, async (f) => {
       const shared = randomUUID();
-      await persistAndCheck(t, f.companies.map((id) => receipt(f, id, { [column]: shared })), 1, index);
+      await persistAndCheck(t, Array.from({ length: 8 }, () => receipt(f, null, { [column]: shared })), 1, `${index}_legacy`);
+    });
+  });
+  test(`S1: ${column} can coexist across companies and legacy scope`, async (t) => {
+    await withFixture(t, async (f) => {
+      const shared = randomUUID();
+      await persistAndCheck(t, [...f.companies, null].map((id) => receipt(f, id, { [column]: shared })), 3);
     });
   });
 }

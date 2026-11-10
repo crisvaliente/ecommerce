@@ -174,6 +174,9 @@ function dependencies({
   fetchResult = null,
   lookupError = null,
   receiptInsertError = null,
+  // Default models the old GLOBAL indexes for backward-compatibility scenarios;
+  // scopedReceipts opts into the migrated per-company and NULL-legacy indexes.
+  scopedReceipts = false,
   // The receipts table: rows already stored, mutated by the handler's inserts
   // and updates and shared between deliveries to model Mercado Pago retries.
   receipts = [],
@@ -244,9 +247,10 @@ function dependencies({
             calls.order.push("receipt.insert");
             calls.receiptInserts.push(payload);
             if (receiptInsertError) return { error: receiptInsertError };
-            const clash = receipts.some((row) => row.x_request_id === payload.x_request_id)
+            const candidates = receipts.filter((row) => !scopedReceipts || row.empresa_id === payload.empresa_id);
+            const clash = candidates.some((row) => row.x_request_id === payload.x_request_id)
               ? "ux_mp_webhook_recepcion_x_request_id"
-              : payload.provider_event_id !== null && receipts.some((row) => row.provider_event_id === payload.provider_event_id)
+              : payload.provider_event_id !== null && candidates.some((row) => row.provider_event_id === payload.provider_event_id)
                 ? "ux_mp_webhook_recepcion_provider_event_id"
                 : null;
             if (clash) {
@@ -272,17 +276,21 @@ function dependencies({
             return builder;
           },
           update(values) {
-            return {
-              async eq(column, value) {
+            const filters = [];
+            const builder = {
+              eq(column, value) { filters.push([column, value]); return builder; },
+              then(resolve, reject) {
                 calls.order.push("receipt.update");
-                calls.receiptUpdates.push({ estado: values.estado, detalle: values.detalle, processedAt: typeof values.procesado_en, column, value });
-                for (const row of receipts.filter((candidate) => candidate[column] === value)) {
+                const [column, value] = filters[0];
+                calls.receiptUpdates.push({ estado: values.estado, detalle: values.detalle, processedAt: typeof values.procesado_en, column, value, filters });
+                for (const row of receipts.filter((candidate) => filters.every(([key, value]) => candidate[key] === value))) {
                   row.estado = values.estado;
                   row.detalle = values.detalle;
                 }
-                return { error: null };
+                return Promise.resolve({ error: null }).then(resolve, reject);
               },
             };
+            return builder;
           },
         };
       }
@@ -1020,7 +1028,8 @@ test("W3.5 every absorb decision after authentication leaves a receipt with empr
 });
 
 test("W3.5 a duplicate whose existing receipt cannot be found for the store is absorbed by the existing guards: no fetch, no attempt access, no RPC", async (t) => {
-  for (const constraint of ["ux_mp_webhook_recepcion_x_request_id", "ux_mp_webhook_recepcion_provider_event_id"]) {
+  for (const constraint of ["x_request_id", "provider_event_id"].flatMap((identifier) =>
+    ["", "_empresa", "_legacy"].map((suffix) => `ux_mp_webhook_recepcion_${identifier}${suffix}`))) {
     await t.test(constraint, async () => {
       const result = await deliver({ ...SCENARIOS.duplicate(), receiptInsertError: { code: "23505", message: `duplicate key value violates unique constraint "${constraint}"` } });
       assert.deepEqual(effects(result), expected({
@@ -2227,4 +2236,34 @@ test("T13 an inactive store still absorbs a duplicate without reading or updatin
     receiptInserts: [receiptFor(STORE_A)],
   }));
   assert.deepEqual(receiptTable(result), [receiptRow(REQUEST_ID, "error", "rpc_failed")]);
+});
+
+test("S1/S2 both routes update only their store receipt when identifiers are shared", async (t) => {
+  for (const [name, route] of Object.entries(ROUTES)) {
+    for (const state of ["procesado", "error", "absorbido"]) {
+      await t.test(`${name}: ${state}`, async () => {
+        const foreign = storedReceipt(STORE_A, { estado: "recibido", detalle: null, empresaId: STORE_B.empresaId });
+        const legacy = storedReceipt(STORE_A, { estado: "recibido", detalle: null, empresaId: null });
+        const receipts = [foreign, legacy];
+        const before = structuredClone(receipts);
+        const result = await route.deliver({
+          req: route.request(), receipts, scopedReceipts: true,
+          ...(state === "error" ? { fetchResult: lookupFailure(500) } : {}),
+          ...(state === "absorbido" ? { payments: paymentsWith(STORE_A, { status: "pending" }) } : {}),
+        });
+        assert.deepEqual(effects(result), state === "procesado" ? routeProcessed(route) : state === "error" ? routeStopped(route, {
+          status: 502, body: lookupStatusBody(500), fetches: [fetchOf(STORE_A)],
+          receiptUpdates: [{ estado: "error", detalle: "payment_lookup_failed" }],
+        }) : routeProcessed(route, {
+          body: absorbed("payment_status_ignored"),
+          rpc: [],
+          receiptUpdates: [{ estado: "absorbido", detalle: "payment_status_ignored" }],
+        }));
+        assert.deepEqual(receipts.slice(0, 2), before, "other company and NULL legacy receipts remain unchanged");
+        assert.equal(receipts.length, 3);
+        assert.equal(receipts[2].estado, state);
+        assert.deepEqual(result.calls.receiptUpdates[0].filters, [["x_request_id", REQUEST_ID], ["empresa_id", STORE_A.empresaId]]);
+      });
+    }
+  }
 });

@@ -137,6 +137,9 @@ function dependencies({
   payment = approvedPayment(),
   fetchResult = null,
   receiptInsertError = null,
+  // Default models the old GLOBAL indexes for backward-compatibility scenarios;
+  // scopedReceipts opts into the migrated per-company and NULL-legacy indexes.
+  scopedReceipts = false,
   // The receipts table: rows already stored, mutated by the handler's inserts
   // and updates and shared between deliveries to model Mercado Pago retries.
   receipts = [],
@@ -184,9 +187,10 @@ function dependencies({
             calls.order.push("receipt.insert");
             calls.receiptInserts.push(payload);
             if (receiptInsertError) return { error: receiptInsertError };
-            const clash = receipts.some((row) => row.x_request_id === payload.x_request_id)
+            const candidates = receipts.filter((row) => !scopedReceipts || row.empresa_id === payload.empresa_id);
+            const clash = candidates.some((row) => row.x_request_id === payload.x_request_id)
               ? "ux_mp_webhook_recepcion_x_request_id"
-              : payload.provider_event_id !== null && receipts.some((row) => row.provider_event_id === payload.provider_event_id)
+              : payload.provider_event_id !== null && candidates.some((row) => row.provider_event_id === payload.provider_event_id)
                 ? "ux_mp_webhook_recepcion_provider_event_id"
                 : null;
             if (clash) {
@@ -211,17 +215,21 @@ function dependencies({
             return builder;
           },
           update(values) {
-            return {
-              async eq(column, value) {
+            const filters = [];
+            const builder = {
+              eq(column, value) { filters.push([column, value]); return builder; },
+              then(resolve, reject) {
                 calls.order.push("receipt.update");
-                calls.receiptUpdates.push({ values, column, value });
-                for (const row of receipts.filter((candidate) => candidate[column] === value)) {
+                const [column, value] = filters[0];
+                calls.receiptUpdates.push({ values, column, value, filters });
+                for (const row of receipts.filter((candidate) => filters.every(([key, value]) => candidate[key] === value))) {
                   row.estado = values.estado;
                   row.detalle = values.detalle;
                 }
-                return { error: null };
+                return Promise.resolve({ error: null }).then(resolve, reject);
               },
             };
+            return builder;
           },
         };
       }
@@ -903,7 +911,7 @@ test("W1 unexpected errors: an exception in processing answers 500 webhook_proce
       if (table === "empresa_mercadopago") return storeLookupClient.from(table);
       return {
         async insert() { throw new Error("boom"); },
-        update() { return { async eq() { return { error: null }; } }; },
+        update(values) { return storeLookupClient.from("webhook_recepcion_mp").update(values); },
       };
     },
   });
