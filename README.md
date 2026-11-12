@@ -84,6 +84,8 @@ Use only credentials from the local Supabase stack. Never copy hosted credential
    pnpm build
    ```
 
+For local Mercado Pago testing, first prepare the dedicated key pair in [Local TEST key setup](#local-test-key-setup). It is not needed for admin/catalog work.
+
 To run the development server afterward:
 
 ```bash
@@ -91,6 +93,20 @@ pnpm dev
 ```
 
 Open the URL configured in `APP_BASE_URL`.
+
+### Diagnóstico local (solo ejecución humana)
+
+Desde la raíz del proyecto, ejecutá vos este comando; el agente no debe ejecutarlo ni leer `.env.local`:
+
+```bash
+ALLOW_LOCAL_SUPABASE_MUTATIONS=1 node scripts/diagnose-local-supabase.mjs
+```
+
+Compara únicamente `.env.local` y el entorno efectivo del **proceso de diagnóstico** con el Supabase local protegido (API loopback `55491`, REST coincidente y DB esperada saludable en `55476`). Usa el parser de Next sin cargar otros archivos de entorno. No inspecciona el entorno de un servidor Next **ya iniciado**: la herencia de variables puede ser distinta.
+
+La salida JSON contiene solo booleanos en `archivo` y `proceso_diagnostico`: `url_local` (URL coincide, ignorando `/` final), `clave_presente`, `clave_local` (clave de servicio coincide) y `es_anon` (se usó la clave anon como servicio). Lo esperado en ambos es `true`, `true`, `true`, `false`. Una comparación completa termina con código `0` aun si hay diferencias; un fallo de preparación/lectura/parser termina con `1` y un mensaje genérico, sin detalles sensibles. Compartí solo ese JSON, nunca claves ni contenido del archivo.
+
+El opt-in es obligatorio por el guard existente aunque esta comparación sea de solo lectura: no repara ni edita `.env.local`, configuración o DB. Supabase CLI puede actualizar su caché habitual de metadatos.
 
 ## Gate 2 tenant domains
 
@@ -126,15 +142,16 @@ Invalid and unknown hosts intentionally return the generic 404. Registry infrast
 
 ## Mercado Pago credentials (operator)
 
-Gate 6 (`odd/tasks/mercadopago-per-store.md`) stores each store's Mercado Pago access token and webhook secret sealed with the platform's public key in `public.empresa_mercadopago`; the private key never leaves Vercel Production, so the operator's machine, the database, and a dump can never decrypt them. Preference creation and both webhook routes read only that table; no route reads `MERCADOPAGO_ACCESS_TOKEN` or `MERCADOPAGO_WEBHOOK_SECRET` any more.
+Gate 6 (`odd/tasks/mercadopago-per-store.md`) stores each store's Mercado Pago access token and webhook secret sealed with the platform's public key in `public.empresa_mercadopago`. The public key seals credentials; only the matching private key can decrypt them. Production private keys belong only in the production runtime after secure provisioning, not on the operator's machine; local testing uses a separate pair (below). The database and a dump alone cannot decrypt credentials. Preference creation and both webhook routes read only that table; no route reads `MERCADOPAGO_ACCESS_TOKEN` or `MERCADOPAGO_WEBHOOK_SECRET` any more.
 
-`keygen` generates a key pair once per `key_version`, outside the repository:
+`keygen` generates a key pair once per `key_version`, outside the repository. The operator must explicitly choose an existing, access-restricted directory outside the checkout; replace the placeholder before running:
 
 ```bash
-pnpm mp:credentials keygen --out-dir /path/outside/the/repo --key-version 1
+MP_KEY_DIR='/absolute/path/outside/the/repo'
+pnpm mp:credentials keygen --out-dir "$MP_KEY_DIR" --key-version 1
 ```
 
-Prints the public and private PEM paths (modes `0644`/`0600`). Keep the public key in the repository or the runbook; the private key goes only to Vercel Production as `MP_CREDENTIALS_PRIVATE_KEY_V<n>` (one env var per `key_version`, e.g. `MP_CREDENTIALS_PRIVATE_KEY_V1`).
+Prints the public and private PEM paths (modes `0644`/`0600`) and refuses to overwrite either file. The private key is supplied to the appropriate server runtime as `MP_CREDENTIALS_PRIVATE_KEY_V<n>` (one env var per `key_version`, e.g. `MP_CREDENTIALS_PRIVATE_KEY_V1`). Never commit private keys or put them in client-visible variables. Keep local TEST and production pairs separate; never reuse production keys locally.
 
 `set` loads one store's credentials, reading the token and the webhook secret from stdin (never as flags or environment variables):
 
@@ -146,6 +163,22 @@ printf '%s\n%s\n' "$ACCESS_TOKEN" "$WEBHOOK_SECRET" | pnpm mp:credentials set \
 ```
 
 Use `--target linked --project-ref <ref>` for a linked project (not authorized for production in this gate). The command verifies the token against `GET /users/me` (Uruguay site, `MLU`), seals both values, and writes one row through the SQL runner; it never accepts a credential already configured for the store (`credenciales_ya_configuradas`) or a Mercado Pago account already attached to another store (`cuenta_ya_asociada`). Success prints only the company id, `mp_user_id`, `live_mode`, `key_version`, and `Webhook path: /api/webhooks/mercadopago/<webhook_key>`. That is the only time the command shows the key (there is no subcommand that prints it again; the other source is the `webhook_key` column of the store's row, read through the operator's SQL path), so record it when loading the store.
+
+### Local TEST key setup
+
+After the [local baseline](#local-baseline) environment setup, run the `keygen` command above with a directory dedicated to local TEST keys. No seller access token or webhook secret is needed to prepare this pair. Keep both generated files outside the repository and the private file owner-readable only (`0600`).
+
+`local-env.sample` does not include the private-key variable. Instead of embedding the PEM in `.env.local`, start the server from the same Bash session with the file's contents injected into its environment:
+
+```bash
+MP_CREDENTIALS_PRIVATE_KEY_V1="$(< "$MP_KEY_DIR/mercadopago-credentials-v1.private.pem")" pnpm dev
+```
+
+This replaces the plain `pnpm dev` step for local payment testing. Run it with shell tracing disabled (`set +x`); do not print or log the variable. Quoted Bash substitution preserves the PEM's internal newlines (it drops trailing newlines); the runtime expects PEM text, not a file path or literal `\n` escapes. No dotenv escaping is required. Restart with this assignment whenever starting a new server process.
+
+Use the matching `mercadopago-credentials-v1.public.pem` with `set --key-version 1`; the stored version selects `MP_CREDENTIALS_PRIVATE_KEY_V1`. If choosing another version, change the filenames, `--key-version`, and environment suffix together.
+
+Later, when the seller's actual TEST access token and webhook signing secret are available, use the existing `set` stdin procedure above with **`--target local --mode test`**, the local store UUID, and this pair's public-key file. That step contacts Mercado Pago and writes the local database; key preparation alone does neither and does not enable checkout. `--mode test` sets the stored mode; an `APP_USR` token prefix does not establish live mode. Follow the webhook instructions below when exercising real test deliveries.
 
 ### Webhook routes
 
