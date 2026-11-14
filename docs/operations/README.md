@@ -13,6 +13,7 @@ Acá van:
 ## Documentos
 
 - `lanzamiento-raeyz.md` — pendientes para abrir la tienda y sumar comercios
+- `salida-mercadopago-webhook-por-comercio.md` — segunda ventana de Gate 6 (G6-3): migración de recibos, variable de la ruta vieja y webhook por comercio, bloqueada hasta la prueba sandbox de FG
 - `respaldo-y-continuidad.md` — backup, restauración verificada y pausa del proyecto en el plan gratuito de Supabase
 
 ## Subcarpetas
