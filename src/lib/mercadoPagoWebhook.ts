@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from "next";
 import crypto from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { openCredential } from "./mercadoPagoCredentials.ts";
+import { verifyMercadoPagoTestIdentity } from "./mercadoPagoAccountIdentity.ts";
 
 // Shared processing of a Mercado Pago payment notification, always on behalf
 // of one store. The per-store route (store from its webhook key) and the legacy
@@ -31,6 +32,8 @@ type MpWebhookBody = {
 };
 
 type MpPaymentResponse = {
+  transaction_amount?: number;
+  currency_id?: string;
   id: string | number;
   status: string | null;
   status_detail?: string | null;
@@ -109,7 +112,8 @@ type ApiOk =
         | "payment_status_ignored"
         | "tienda_inactiva"
         | "cuenta_no_coincide"
-        | "intento_de_otra_tienda";
+        | "intento_de_otra_tienda"
+        | "payment_order_mismatch";
       paymentId?: string;
     }
   | {
@@ -663,19 +667,19 @@ function duplicateDecision(
   return existing.readError !== null ? "absorb_read_failed" : "absorb_not_found";
 }
 
-function accountMatchesNotification(store: MercadoPagoStoreContext, body: MpWebhookBody): boolean {
+function accountMatchesNotification(store: MercadoPagoStoreContext, body: MpWebhookBody, providerMode = store.liveMode): boolean {
   return (
     body.user_id != null &&
     String(body.user_id) === String(store.mpUserId) &&
-    body.live_mode === store.liveMode
+    body.live_mode === providerMode
   );
 }
 
-function accountMatchesPayment(store: MercadoPagoStoreContext, payment: MpPaymentResponse): boolean {
+function accountMatchesPayment(store: MercadoPagoStoreContext, payment: MpPaymentResponse, providerMode = store.liveMode): boolean {
   return (
     payment.collector_id != null &&
     String(payment.collector_id) === String(store.mpUserId) &&
-    payment.live_mode === store.liveMode
+    payment.live_mode === providerMode
   );
 }
 
@@ -877,7 +881,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
   let receiptRequestId = signatureResult.xRequestId;
 
   // Absorbs a delivery and records why on its receipt.
-  async function absorbWithReason(reason: "cuenta_no_coincide" | "intento_de_otra_tienda") {
+  async function absorbWithReason(reason: "cuenta_no_coincide" | "intento_de_otra_tienda" | "payment_order_mismatch") {
     await updateWebhookReceiptStatus(supabase, receiptRequestId, "absorbido", reason, scope);
 
     console.log("[mp-webhook] absorbed", {
@@ -962,7 +966,24 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       }
     }
 
-    if (!accountMatchesNotification(store, body)) {
+    // Only the per-store route requires stamped attempts. Legacy, dev bypass
+    // and lookup fallback cannot opt into this exception. Seller and HMAC are
+    // checked before the authenticated identity call, after receipt dedup.
+    const testProviderModeException = !store.acceptUnstampedAttempts &&
+      !devBypass && signatureOk && !shouldAttemptLookupFallback &&
+      store.liveMode === false && body.live_mode === true &&
+      accountMatchesNotification(store, body, true);
+    let expectedProviderMode = store.liveMode;
+    if (testProviderModeException) {
+      const identity = await verifyMercadoPagoTestIdentity(store.accessToken, store.mpUserId);
+      if (identity === "unavailable") {
+        await updateWebhookReceiptStatus(supabase, receiptRequestId, "error", "account_identity_unavailable", scope);
+        return res.status(502).json({ error: "account_identity_unavailable" });
+      }
+      if (identity !== "verified") return await absorbWithReason("cuenta_no_coincide");
+      expectedProviderMode = true;
+    }
+    if (!accountMatchesNotification(store, body, expectedProviderMode)) {
       return await absorbWithReason("cuenta_no_coincide");
     }
 
@@ -1022,7 +1043,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       }
     }
 
-    if (!accountMatchesPayment(store, mpPayment)) {
+    if (!accountMatchesPayment(store, mpPayment, expectedProviderMode)) {
       return await absorbWithReason("cuenta_no_coincide");
     }
 
@@ -1083,14 +1104,15 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
 
     const ownAttemptQuery = supabase
       .from("intento_pago")
-      .select("id")
+      .select(testProviderModeException ? "id, pedido_id" : "id")
       .eq("id", externalReference)
       .eq("empresa_id", store.empresaId);
     const attemptQuery = store.acceptUnstampedAttempts
       ? ownAttemptQuery.or(`mp_user_id.is.null,mp_user_id.eq.${store.mpUserId}`)
       : ownAttemptQuery.eq("mp_user_id", store.mpUserId);
 
-    const { data: existingIntent, error: existingIntentErr } = await attemptQuery.maybeSingle();
+    const { data: existingIntent, error: existingIntentErr } = await attemptQuery
+      .maybeSingle<{ id: string; pedido_id?: string }>();
 
     console.log("[mp-webhook] correlation", {
       traceId,
@@ -1118,6 +1140,28 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
 
     if (!existingIntent) {
       return await absorbWithReason("intento_de_otra_tienda");
+    }
+
+    if (testProviderModeException) {
+      // Authoritative payment + tenant-scoped order, never notification money
+      // or metadata. Keep all validation before the snapshot/RPC mutations.
+      const { data: order, error: orderError } = await supabase
+        .from("pedido")
+        .select("id, total")
+        .eq("id", existingIntent.pedido_id)
+        .eq("empresa_id", store.empresaId)
+        .maybeSingle();
+      if (orderError) {
+        await updateWebhookReceiptStatus(supabase, receiptRequestId, "error", "order_lookup_failed", scope);
+        return res.status(500).json({ error: "order_lookup_failed" });
+      }
+      const total = typeof order?.total === "number" || typeof order?.total === "string"
+        ? Number(order.total) : NaN;
+      if (!existingIntent.pedido_id || !order || String(mpPayment.id) !== paymentId ||
+          mpPayment.currency_id !== "UYU" || typeof mpPayment.transaction_amount !== "number" ||
+          !Number.isFinite(total) || total <= 0 || mpPayment.transaction_amount !== total) {
+        return await absorbWithReason("payment_order_mismatch");
+      }
     }
 
     const nowIso = new Date().toISOString();
