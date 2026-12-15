@@ -1,4 +1,16 @@
 # FG Mercado Pago TEST runbook (local only)
+
+## Current checkpoint — successful fresh TEST purchase (2026-12-15)
+
+**Fresh FG checkout succeeded through the signed webhook; Gate 6 and production remain open.** This session evidence supersedes older pending/stopped claims below only where stated here.
+
+- New order `c80d87f1-7d3a-4646-933b-5dd6f69a4252`, provider payment `195514478234`, total **34 UYU**. Parent's direct repeatable-read READ ONLY baseline: order `pendiente_pago`, unconsolidated and within original validity; attempt `iniciado`, preference present, current seller matches; `Hola` published, no variants, stock **33**.
+- Human provider-screen evidence: Mastercard TEST payment credited for 34 UYU. HTTPS return on `fg.tiendaro.com/checkout/resultado` showed the correct new order, **Pago confirmado**, actual state `pagado`, total 34. No screenshots or private buyer data are retained here.
+- Parent's direct postpayment READ ONLY check exited **0**: order `pagado`, consolidated to the exact approved attempt, not stock-blocked; attempt `aprobado`, `external_id` matches that provider payment, current seller matches. FG-attributed receipt `procesado`, `detalle=intento_aprobado_y_consolidado`, `verification_mode=signature`; stock **32**. This new order has **zero recovery proofs**: normal webhook consolidation, not privileged recovery.
+- The earlier recovered purchase's **34→33** stock change is separate and was never reapplied; this fresh purchase accounts for **33→32** only. No cart-clear verification, live redelivery/idempotence/concurrency run, or tenant-wide unchanged-stock fingerprint was captured for this new run. Do not infer those results from payment success.
+- Runtime checkpoint: Next on `127.0.0.1:3000` and the existing tunnel remain running; HTTPS FG root, collection and auth/login, plus platform auth/login, returned **200**. GET reachability is not additional webhook acceptance evidence.
+- No further payment, recovery, service operation or production action is required by this checkpoint. The prior exposed TEST credential/webhook-route waiver remains temporary, not remediation. See [Gate 6 closure and publication boundaries](mercadopago-per-store.md#current-checkpoint--gate-6-closure-and-publication-2026-12-15) for the remaining bounded work; no new test rounds or publication are authorized here.
+
 Objective: complete one simulated purchase for FG at `fg.localhost` using Mercado Pago TEST credentials owned by the FG owner and a temporary HTTPS tunnel.
 Branch `feat/mercadopago-webhook-per-store`, baseline `d7dc054`. No production, real charges, push or merge. Agent never reads `.env*` or the key directory; every secret step is human-run.
 
