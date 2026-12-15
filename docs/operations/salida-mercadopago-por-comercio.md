@@ -1,6 +1,10 @@
 # Salida a producción: Mercado Pago por comercio (G6-1 + G6-2)
 
-Procedimiento para poner en producción las credenciales de Mercado Pago por comercio (ADR 0003) **sin que ninguna tienda deje de poder cobrar**. Cubre la migración de G6-1 (#53, ya mergeada en `master` como `1fe6514`) y el merge de G6-2 (#55, PR #56). G6-3 (webhook por comercio) no forma parte de esta salida.
+**Checkpoint 2026-12-15 — documentación histórica, no ejecutar.** El PR #56 ahora es draft y depende del tracker de integración #58; el PR #57 se conserva como antecedente draft, con un sucesor documental al final de la cadena. La publicación para revisión no habilita merges, despliegues ni operaciones productivas. El orden de ventanas y los conteos siguientes son históricos y se deben reconciliar con el estado real antes de autorizar una salida coordinada de Gate 6.
+
+La compra TEST nueva de FG ya probó pago aprobado, webhook firmado, consolidación automática, stock 33→32 y retorno correcto; no cierra la matriz de dos vendedores ni los gates productivos. Ver [checkpoint de Gate 6](../../odd/tasks/mercadopago-per-store.md#current-checkpoint--gate-6-closure-and-publication-2026-12-15).
+
+El procedimiento original cubría G6-1 (#53, código en `master` como `1fe6514`) y G6-2 (#55, PR #56) por separado de G6-3. No acredita que esas migraciones o credenciales estén aplicadas en producción.
 
 **Regla central:** el PR #56 se mergea **al final**. El merge despliega `raeyz.com`, y desde ese momento `intento-pago` solo usa las credenciales de la tabla. Si Raeyz no tiene su fila cargada y la clave privada no está en Vercel Production, Raeyz responde `409 pagos_no_configurados` o `503 pagos_no_disponibles` y no puede cobrar.
 
@@ -14,7 +18,7 @@ Datos fijos: proyecto Supabase `tdzlbwjcpdwlidniyhdd`; proyecto Vercel `ecommerc
 2. Registro de migraciones de producción: **76** entradas, la última `20261029120000`.
 3. `0` pedidos `pendiente_pago` vigentes y `0` sesiones activas ajenas (mismas consultas que la verificación previa del Gate 4).
 4. PR #56 en verde (`CLEAN`) y sin cambios desde la última verificación.
-5. Token actual de Raeyz: confirmar en el panel de desarrolladores de Mercado Pago que la aplicación de Raeyz usa credenciales **de producción** (el token empieza con `APP_USR-`, no `TEST-`). Es el ítem abierto "Confirmar el token de Mercado Pago" de `lanzamiento-raeyz.md`, y define si se carga con `--mode live` o `--mode test`.
+5. Token actual de Raeyz: confirmar privadamente aplicación, cuenta titular y contexto de producción en Developers. **El prefijo `APP_USR-` o `TEST-` no determina el ambiente.** Resolver el ítem "Confirmar el token de Mercado Pago" de `lanzamiento-raeyz.md` antes de elegir el modo; no reutilizar las credenciales ni la llave del laboratorio TEST.
 
 ## Paso 1 — Backup y restauración verificada
 
@@ -68,15 +72,7 @@ En la máquina del operador, **fuera del repositorio**:
 
 1. Identificar la empresa de Raeyz (solo lectura): `select empresa_id from public.empresa_dominio where hostname = 'raeyz.com';`.
 2. Obtener del panel de desarrolladores de Mercado Pago, en la **misma aplicación** que usa hoy la tienda, el *access token* y la clave secreta del webhook. Tienen que ser los mismos que `MERCADOPAGO_ACCESS_TOKEN` y `MERCADOPAGO_WEBHOOK_SECRET`: el webhook actual los sigue usando hasta G6-3, y la cuenta tiene que coincidir.
-3. Cargar en forma **interactiva**, para que los secretos no queden en el historial del shell:
-
-   ```bash
-   pnpm mp:credentials set --empresa <empresa-id-de-raeyz> --mode live --key-version 1 \
-     --public-key-file ~/secrets/ecommerce-platform/mercadopago-credentials-v1.public.pem \
-     --target linked --project-ref tdzlbwjcpdwlidniyhdd
-   ```
-
-   Pegar el token, Enter, la clave secreta, Enter, y cerrar con **Ctrl-D**. Usar `--mode test` solo si el paso 0.5 mostró credenciales de prueba.
+3. **BLOQUEADO: falta un camino de aprovisionamiento productivo soportado y verificado.** La reparación del CLI acredita únicamente `--target local`; `--target linked` sigue usando una operación no soportada por la versión fijada de Supabase. No ejecutar la antigua carga linked, sustituirla por SQL manual ni habilitar mutaciones remotas como atajo. Antes de continuar, definir y verificar por separado el procedimiento productivo y su canal de entrada privada, con autorización explícita. Ver [limitación del operador](../../README.md#mercado-pago-credentials-operator).
 4. La salida debe mostrar solo el id de empresa, `mp_user_id`, `live_mode: true`, `key_version: 1` y una ruta `/api/webhooks/mercadopago/<clave>`. **Esa ruta todavía no se configura** en Mercado Pago: es para G6-3.
 5. Verificación (solo lectura): una fila para la empresa de Raeyz, `estado = 'activo'`, `live_mode = true`, `key_version = 1`, y `access_token_enc` / `webhook_secret_enc` que empiezan con `v1:`. Nunca se imprime el contenido cifrado.
 
@@ -98,5 +94,5 @@ En la máquina del operador, **fuera del repositorio**:
 ## Después de la salida
 
 - El webhook sigue verificando con `MERCADOPAGO_WEBHOOK_SECRET` y consultando con `MERCADOPAGO_ACCESS_TOKEN` hasta G6-3. **No borrar** esas variables: se retiran 30 días después de que la ruta vieja deje de recibir avisos (D6-b).
-- FG Herramientas se suma cuando exista su dominio, su empresa y su aplicación de Mercado Pago, con el mismo paso 5 (`--empresa <id-de-fg>`). Hasta G6-3, sus pagos se crearían con su token, pero el webhook todavía no podría consultarlos: **FG no abre al público antes de G6-3**.
+- FG Herramientas tiene una prueba local TEST exitosa, no un alta productiva. Su incorporación pública sigue bloqueada por Gate 6, su dominio definitivo, la remediación de la exposición previa de credenciales/ruta y un aprovisionamiento soportado. No ejecutar el paso 5 bloqueado ni trasladar la llave/credenciales TEST a producción; **FG no abre al público antes de completar y autorizar el rollout de G6-3**.
 - Actualizar `lanzamiento-raeyz.md` y el documento del gate con lo hecho.

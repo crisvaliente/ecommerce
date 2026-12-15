@@ -1,8 +1,8 @@
 # Salida a producción: webhook de Mercado Pago por comercio (G6-3)
 
-Procedimiento para poner en producción la ruta de webhook por comercio y la ruta vieja fijada a Raeyz (ADR 0003, Gate 6) **sin perder ni duplicar avisos de pago**. Es la **segunda ventana** de producción de Gate 6: la primera (G6-1 + G6-2) está en `salida-mercadopago-por-comercio.md`.
+**Checkpoint 2026-12-15 — borrador bloqueado, no ejecutar.** La cadena de publicación depende del tracker draft #58 y no habilita merges a `master` ni producción. El esquema original de dos ventanas descrito aquí y en `salida-mercadopago-por-comercio.md` es histórico; debe conciliarse antes de una salida coordinada explícitamente autorizada.
 
-**Condición de bloqueo:** esta salida no empieza, y el PR de cutover (`slice/g63-3-preferences-cutover`) y el PR de release a `master` no se mergean, hasta que la **prueba sandbox de FG Herramientas** esté hecha y registrada en `odd/tasks/fg-mercadopago-test-runbook.md`: compra con comprador de prueba, y pedido, intento de pago, stock y recibo verificados. Hasta ahora G6-3 solo se verificó localmente.
+La compra TEST nueva de FG quedó validada: pedido pagado por 34 UYU, intento aprobado/consolidado, recibo procesado con firma, stock 33→32 y retorno correcto, sin recuperación manual. La evidencia está en `odd/tasks/fg-mercadopago-test-runbook.md`. **Sigue bloqueando la salida** la aceptación sandbox restante de Gate 6 (dos vendedores, aislamiento, rechazos/pendientes, duplicados y legacy), además de los gates productivos. No repetir la compra aprobada ni las pruebas ya validadas para publicar esta documentación.
 
 **Regla central:** el merge a `master` despliega `raeyz.com`. Desde ese momento las preferencias nuevas llevan como `notification_url` la ruta por comercio, y la ruta vieja (`/api/webhooks/mercadopago`) solo atiende la empresa nombrada en `MP_LEGACY_WEBHOOK_EMPRESA_ID`. Sin esa variable la ruta vieja responde `503 legacy_store_not_configured` y los avisos de pagos ya creados quedan sin procesar.
 
@@ -12,8 +12,8 @@ Datos fijos: proyecto Supabase `tdzlbwjcpdwlidniyhdd`; proyecto Vercel `ecommerc
 
 ## Paso 0 — Condiciones previas (solo lectura)
 
-1. La prueba sandbox de FG está registrada (condición de bloqueo).
-2. G6-1 y G6-2 están en producción y verificados: registro de migraciones en **77**, la última `20261103120000`; fila de Raeyz en `empresa_mercadopago` con `estado = 'activo'`; la prueba de descifrado del paso 6.5 de la primera ventana respondió bien.
+1. La prueba FG está registrada; completar solo la aceptación sandbox pendiente de Gate 6 y obtener autorización productiva separada. Ver el checkpoint actual del documento del gate; no confundir ese éxito con la matriz completa.
+2. Confirmar el estado real de G6-1/G6-2, migraciones y credenciales sin asumir una salida previa: **77** y `20261103120000` son la línea base histórica esperada, no evidencia actual. El aprovisionamiento linked de la primera guía está bloqueado. Exigir un procedimiento soportado, la fila productiva correcta de Raeyz y comprobación de descifrado antes del deploy; no basta el estado del panel.
 3. Proyecto activo: `supabase projects list` (desde fuera del repositorio) muestra `Raeyz … ACTIVE_HEALTHY`.
 4. `0` pedidos `pendiente_pago` vigentes: son los pagos cuya notificación depende de la ruta de la preferencia con que se crearon.
 5. Los PR de la pila G6-3 están mergeados en la rama de integración, con el PR de release a `master` en verde y sin cambios desde la última verificación.
@@ -23,7 +23,8 @@ Datos fijos: proyecto Supabase `tdzlbwjcpdwlidniyhdd`; proyecto Vercel `ecommerc
 Obligatorio: la migración reemplaza índices únicos de `webhook_recepcion_mp`.
 
 - Backup completo según `respaldo-y-continuidad.md`, punto 1, en `~/backups/raeyz/AAAA-MM-DD-pre-g63/`, **incluido** `managed-schema-objects.sql`.
-- Restauración verificada según el punto 2 en un stack local aislado, **y** la migración `20261110120000` aplica sobre la base restaurada.
+- Restauración verificada de un respaldo **nuevo** según el punto 2 en un stack local aislado, **y** la migración `20261110120000` aplica sobre la base restaurada. No retomar la búsqueda del respaldo histórico de FG.
+- Revisar el conjunto exacto de migraciones antes de una futura salida. Publicar el código de recuperación TEST y `20261210040000` no autoriza aplicar esa migración en producción ni ejecutar recuperación privilegiada.
 
 **Si falla:** no se sigue. Nada cambió en producción.
 
@@ -64,7 +65,7 @@ Desde un worktree limpio de `master` (sin `.env.local`):
 
 ## Paso 5 — FG Herramientas
 
-Solo después de la ventana anterior y con su dominio definitivo: cargar sus credenciales con `pnpm mp:credentials set --empresa <id-de-fg> …`, configurar en **su** aplicación la URL `…/api/webhooks/mercadopago/<clave>` y su clave secreta, y repetir la prueba de punta a punta. FG no abre al público antes.
+Solo después del rollout autorizado y con su dominio definitivo: usar el aprovisionamiento productivo soportado que falta definir, custodiar una llave productiva separada, remediar la exposición previa de credenciales/ruta y configurar en **su** aplicación la URL `…/api/webhooks/mercadopago/<clave>` con la firma correspondiente. Una futura prueba productiva requiere OK aparte; no reutilizar credenciales TEST ni repetir cobros como parte de esta publicación. FG no abre al público antes.
 
 ## Después de la salida
 
