@@ -164,6 +164,17 @@ printf '%s\n%s\n' "$ACCESS_TOKEN" "$WEBHOOK_SECRET" | pnpm mp:credentials set \
 
 Use `--target linked --project-ref <ref>` for a linked project (not authorized for production in this gate). The command verifies the token against `GET /users/me` (Uruguay site, `MLU`), seals both values, and writes one row through the SQL runner; it never accepts a credential already configured for the store (`credenciales_ya_configuradas`) or a Mercado Pago account already attached to another store (`cuenta_ya_asociada`). Success prints only the company id, `mp_user_id`, `live_mode`, `key_version`, and `Webhook path: /api/webhooks/mercadopago/<webhook_key>`. That is the only time the command shows the key (there is no subcommand that prints it again; the other source is the `webhook_key` column of the store's row, read through the operator's SQL path), so record it when loading the store.
 
+### Existing-row TEST replacement
+
+For an existing row, use the separately guarded `inspect-test`, `rotate-test`,
+`switch-seller-test` and `restore-test` procedures in
+[Controlled credential replacement](docs/integrations/mercadopago/credential-replacement.md).
+They are **local TEST only**, require explicit seller/state expectations, preserve
+history/key version, and save sealed rollback material outside the repository.
+They do not renew the exposed webhook route: that requires a separate human
+choice and reviewed operation. No agent credential/DB execution or production
+activation is authorized by these instructions.
+
 ### Local TEST key setup
 
 After the [local baseline](#local-baseline) environment setup, run the `keygen` command above with a directory dedicated to local TEST keys. No seller access token or webhook secret is needed to prepare this pair. Keep both generated files outside the repository and the private file owner-readable only (`0600`).
