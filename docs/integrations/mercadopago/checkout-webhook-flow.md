@@ -178,9 +178,10 @@ Si el insert choca con un índice único, se lee la recepción existente (por la
 
 - `procesado` o `absorbido` (finales): se absorbe con `200 duplicate_delivery` y no se toca nada
 - `recibido` o `error` (sin terminar: la entrega anterior respondió un estado reintentable o no llegó a terminar): la entrega se reprocesa por el camino normal usando la recepción existente, sin insertar otra, y esa misma recepción pasa a `procesado` o `absorbido` al terminar; la RPC es idempotente
-- recepción de otra empresa, sin `empresa_id` o que no se puede leer: se absorbe con `200 duplicate_delivery` y no se reprocesa
+- lectura exitosa sin recepción visible para esa empresa (inexistente, de otra empresa o sin `empresa_id`): se absorbe con `200 duplicate_delivery` y no se reprocesa
+- fallo de lectura (error devuelto o excepción): responde `500 webhook_receipt_lookup_failed`, sin consultar el pago ni modificar la recepción o el intento; el siguiente reintento vuelve a determinar el estado
 
-Toda respuesta reintentable (`502`, `500`, `409`) deja la recepción en `error`; toda entrega que termina (procesada o absorbida) la deja en `procesado` o `absorbido`. Así, tras una respuesta reintentable el siguiente reintento se reprocesa; tras una respuesta final, el siguiente reintento es duplicado.
+Salvo el fallo de lectura de deduplicación, que conserva la recepción sin cambios porque su estado es desconocido, toda respuesta reintentable (`502`, `500`, `409`) deja la recepción en `error`; toda entrega que termina (procesada o absorbida) la deja en `procesado` o `absorbido`. Así, tras una respuesta reintentable el siguiente reintento se reprocesa; tras una respuesta final, el siguiente reintento es duplicado.
 
 ### 8) Lookup del payment real en Mercado Pago
 

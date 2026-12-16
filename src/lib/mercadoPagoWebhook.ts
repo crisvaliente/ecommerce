@@ -632,7 +632,8 @@ type DuplicateReceiptLookup = {
 
 // Reads the receipt a duplicate collided with, by the column that collided and
 // scoped to the store: a receipt of another company, one recorded before
-// empresa_id existed, or one that cannot be read all look like "not found".
+// empresa_id existed, or an absent receipt looks like "not found". A failed
+// read is distinct: its processing state is unknown and the delivery must retry.
 async function readDuplicateReceipt(
   supabase: SupabaseClient,
   column: "x_request_id" | "provider_event_id",
@@ -659,12 +660,12 @@ async function readDuplicateReceipt(
 
 function duplicateDecision(
   existing: DuplicateReceiptLookup
-): "reprocess" | "absorb_terminal" | "absorb_not_found" | "absorb_read_failed" {
+): "reprocess" | "absorb_terminal" | "absorb_not_found" | "retry_read_failed" {
   if (existing.receipt) {
     return UNFINISHED_RECEIPT_STATES.includes(existing.receipt.estado) ? "reprocess" : "absorb_terminal";
   }
 
-  return existing.readError !== null ? "absorb_read_failed" : "absorb_not_found";
+  return existing.readError !== null ? "retry_read_failed" : "absorb_not_found";
 }
 
 function accountMatchesNotification(store: MercadoPagoStoreContext, body: MpWebhookBody, providerMode = store.liveMode): boolean {
@@ -938,7 +939,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
         );
         const decision = duplicateDecision(existing);
 
-        const duplicateLog = decision === "absorb_read_failed" ? console.error : console.log;
+        const duplicateLog = decision === "retry_read_failed" ? console.error : console.log;
         duplicateLog("[mp-webhook] receipt_duplicate", {
           traceId,
           ...scope,
@@ -948,6 +949,12 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
           receiptEstado: existing.receipt?.estado ?? null,
           readError: existing.readError,
         });
+
+        if (decision === "retry_read_failed") {
+          // Do not acknowledge an unknown outcome or mutate a receipt we could
+          // not read; a later delivery can determine whether it needs processing.
+          return res.status(500).json({ error: "webhook_receipt_lookup_failed" });
+        }
 
         if (decision !== "reprocess") {
           return res.status(200).json({

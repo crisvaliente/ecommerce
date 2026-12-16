@@ -1202,7 +1202,7 @@ test("T13 a duplicate of an unfinished receipt (recibido or error) is processed 
   }
 });
 
-test("T13 a duplicate whose receipt belongs to another store, to no store, or cannot be read is absorbed as a duplicate and never processed", async (t) => {
+test("T13 foreign receipts remain absorbed and failed receipt reads request a retry without processing", async (t) => {
   const OTHER_EMPRESA_ID = "22222222-2222-4222-8222-222222222222";
   const cases = {
     "receipt of another store": { receipts: [storedReceipt({ estado: "recibido", empresaId: OTHER_EMPRESA_ID })] },
@@ -1217,7 +1217,11 @@ test("T13 a duplicate whose receipt belongs to another store, to no store, or ca
     await t.test(name, async () => {
       const before = options.receipts.map((row) => ({ ...row }));
       const result = await deliver(options);
-      assert.deepEqual(observed(result), duplicateObserved(collision));
+      const expected = duplicateObserved(collision);
+      if (options.receiptReadError) {
+        expected.outcome = { status: 500, body: { error: "webhook_receipt_lookup_failed" } };
+      }
+      assert.deepEqual(observed(result), expected);
       assert.deepEqual(result.receipts, before, "the receipt that is not this store's (or could not be read) is left exactly as it was");
       assert.ok(!JSON.stringify(result.logs).includes(OTHER_EMPRESA_ID), "the other store's company id is never logged");
     });
