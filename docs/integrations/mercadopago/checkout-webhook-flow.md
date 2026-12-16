@@ -281,3 +281,33 @@ MP -> /api/webhooks/mercadopago/<webhook_key>   (legacy: /api/webhooks/mercadopa
    -> consolidar_pago_pedido()
    -> pedido pagado / absorbido / error operativo
 ```
+
+## Validación PostgreSQL descartable (sin DB activa)
+
+```sh
+MP_WEBHOOK_DISPOSABLE=1 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-disposable-db.test.mjs
+# Alternativa: pnpm test:mercadopago-webhook:disposable:db
+```
+
+Requiere Docker local y la imagen **ya cacheada**
+`public.ecr.aws/supabase/postgres:15.8.1.085@sha256:af083ef64d0408c8f098ee6f5c364a59b26f36fbc0f3a334a62c5c1d57362e9b`.
+Usa contenedor único, `--network none`, `--pull never`, tmpfs, sin puertos ni
+montajes del host; elimina automáticamente solo su contenedor al detenerlo.
+Sin opt-in el runner se omite: una validación válida exige **cero skipped**.
+No ejecutar los runners DB antiguos contra Supabase activo ni activar
+`ALLOW_LOCAL_SUPABASE_MUTATIONS` para esta prueba.
+
+Reutiliza el esquema mínimo sintético de recovery, cambia fechas solo allí y
+carga migraciones reales de recepción, credenciales, aislamiento, procesamiento
+y late-proof. Nunca invoca recovery: ejercita la RPC normal y comprueba que no
+crea proofs. El procesador compartido usa firma HMAC real y proveedor mockeado;
+sus lecturas/escrituras/RPC pasan por un adaptador SQL acotado vía Docker psql.
+El rol descartable `service_role` recibe BYPASSRLS y grants mínimos de fixture;
+no constituye una auditoría de permisos ni una réplica del esquema completo.
+
+Cubre rechazo de intentos ajenos sin cambiar negocios de ambas tiendas,
+unicidad por tienda/legacy NULL, pago y stock una vez, RPC concurrente con espera
+de lock observada y fallo de lectura dedupe seguido de retry y duplicado inerte.
+**No verifica** el transporte Supabase SDK/PostgREST, apertura de credenciales,
+rutas HTTP/rate limiting, entregas HTTP concurrentes, proveedor real ni despliegue.
+Es evidencia PostgreSQL acotada, no autorización de producción ni GO global.
