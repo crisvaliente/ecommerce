@@ -12,7 +12,7 @@ El intento interno pudo haberse creado o reutilizado, pero falló la creación d
 
 ### Revisar
 
-- `MERCADOPAGO_ACCESS_TOKEN`
+- que la tienda tenga credenciales propias cargadas y activas en `public.empresa_mercadopago` (`pnpm mp:credentials set`); el token ya no sale de una variable global
 - `APP_BASE_URL`
 - logs `[intento-pago] mp response`
 - existencia de `pedido.total` y `pedido.expira_en`
@@ -20,6 +20,8 @@ El intento interno pudo haberse creado o reutilizado, pero falló la creación d
 ### Nota
 
 El intento puede quedar en `iniciado`. Reintentar puede ser válido porque el diseño actual permite reabrir el bridge.
+
+Si la respuesta no es `502` sino `409 pagos_no_configurados` o `503 pagos_no_disponibles`, el problema es anterior: ver la sección 12. En esos casos no se crea intento ni se llama a Mercado Pago.
 
 ---
 
@@ -31,19 +33,21 @@ El webhook devuelve `401`.
 
 ### Qué significa
 
-La autenticidad del evento no pudo validarse y tampoco había fallback permitido.
+La autenticidad del evento no pudo validarse con el secret **de la tienda dueña de la ruta**.
 
 ### Revisar
 
-- `MERCADOPAGO_WEBHOOK_SECRET`
+- que la URL configurada en la aplicación de Mercado Pago de esa tienda sea la de su `webhook_key` (`/api/webhooks/mercadopago/<webhook_key>`) y no la de otra tienda: un evento de la tienda A enviado a la ruta de B responde `401`
+- que el secret cargado con `pnpm mp:credentials set` sea el de esa misma aplicación (si se rotó en Mercado Pago, hay que volver a cargarlo)
 - headers `x-signature` y `x-request-id`
 - presencia de `query[data.id]`
 - skew de reloj (`ts` viejo o futuro)
-- si estás en desarrollo, si corresponde usar `MP_WEBHOOK_DEV_MODE` o `MP_WEBHOOK_ALLOW_LOOKUP_FALLBACK`
+- en la ruta legacy (`/api/webhooks/mercadopago`, sin clave), que `MP_LEGACY_WEBHOOK_EMPRESA_ID` apunte a la tienda correcta: esa ruta verifica con el secret de esa tienda
+- si estás en desarrollo, `MP_WEBHOOK_DEV_MODE` y `MP_WEBHOOK_ALLOW_LOOKUP_FALLBACK` existen solo en la ruta legacy
 
 ### Ojo
 
-En producción no deberías depender del fallback. Eso es muleta de laboratorio, no contrato operativo.
+En producción no existe fallback: ni el bypass de desarrollo ni el lookup fallback se aplican con `NODE_ENV=production`, y la ruta por tienda no los tiene en ningún entorno. Eso es muleta de laboratorio, no contrato operativo.
 
 ---
 
@@ -55,10 +59,14 @@ El webhook recibió el evento pero no pudo resolver `GET /v1/payments/{id}`.
 
 ### Revisar
 
-- `MERCADOPAGO_ACCESS_TOKEN`
+- que el token de la tienda (fila de `public.empresa_mercadopago`) siga vigente en su cuenta de Mercado Pago
 - conectividad saliente
 - `paymentId` resuelto por el webhook
 - respuesta HTTP real de Mercado Pago en logs
+
+### Detalle
+
+Si Mercado Pago responde `404` o `403` para ese `paymentId` (típicamente un pago de otra cuenta, que el token de la tienda no puede leer), el webhook lo absorbe con `200` y `reason: payment_lookup_failed`. Cualquier otro fallo (5xx, `401`, `429`, red) responde `502 payment_lookup_failed` para que Mercado Pago reintente.
 
 ### Impacto
 
@@ -84,16 +92,23 @@ No se puede correlacionar soberanamente con `intento_pago.id`.
 
 ---
 
-## 5. `payment_not_correlatable`
+## 5. `intento_de_otra_tienda` y `cuenta_no_coincide`
 
 ### Síntoma
 
-`external_reference` existe, pero no coincide con ningún `intento_pago` real.
+El webhook responde `200` absorbido con `reason: intento_de_otra_tienda` o `reason: cuenta_no_coincide` (reemplazan al antiguo `payment_not_correlatable`).
+
+### Qué significa
+
+- `intento_de_otra_tienda`: `external_reference` no coincide con ningún `intento_pago` de **esta** tienda y de su cuenta de Mercado Pago (`empresa_id` y `mp_user_id`). En la ruta legacy también se aceptan los intentos de la tienda fijada que no tienen `mp_user_id`.
+- `cuenta_no_coincide`: el `user_id`, el `collector_id` o el `live_mode` de la notificación o del pago no son los de la tienda (por ejemplo, credenciales de prueba contra una cuenta real).
 
 ### Revisar
 
+- que la URL de la aplicación de Mercado Pago corresponda a la tienda que creó la preference
 - si estás apuntando a la misma base de datos del checkout que originó el pago
 - si el `external_reference` pertenece a otro entorno
+- que el `mp_user_id` y el `live_mode` de la fila de la tienda sean los de la cuenta que cobra
 - si hubo limpieza o inconsistencia de datos
 
 ### Idea clave
@@ -182,8 +197,13 @@ La pantalla de retorno no manda. Manda el estado real del `pedido`.
 
 ## 10. Logs que conviene buscar
 
-En `src/pages/api/webhooks/mercadopago/index.ts`:
+En `src/pages/api/webhooks/mercadopago/[webhookKey].ts` (ruta por tienda), `src/pages/api/webhooks/mercadopago/index.ts` (ruta legacy) y `src/lib/mercadoPagoWebhook.ts` (procesamiento compartido). Las líneas llevan `empresaId`; nunca incluyen tokens, secrets ni la `webhook_key`:
 
+- `[mp-webhook] store_not_found` (clave desconocida, `404`)
+- `[mp-webhook] store_lookup_failed` (`503`)
+- `[mp-webhook] credentials_unavailable` (`503`; `reason`: `key_missing` o `decryption_failed`)
+- `[mp-webhook] legacy_store_not_configured` (`503`, solo ruta legacy)
+- `[mp-webhook] absorbed` (con `reason`)
 - `[mp-webhook] incoming`
 - `[mp-webhook] signature`
 - `[mp-webhook] receipt_registration`
@@ -200,6 +220,7 @@ En `src/pages/api/ecommerce/intento-pago.ts`:
 - `[intento-pago] mp response`
 - `[intento-pago] mp parsed`
 - `[intento-pago] update intento_pago`
+- `[intento-pago] credentials_unavailable` (con `empresa_id` y `reason`)
 
 ---
 
@@ -212,6 +233,8 @@ En logs de producción puede aparecer una request a:
 ```txt
 /api/webhooks/mercadopago?id=...&topic=payment
 ```
+
+(o a la ruta por tienda, `/api/webhooks/mercadopago/<webhook_key>?id=...&topic=payment`)
 
 que termina en `401 invalid_signature`.
 
@@ -246,3 +269,29 @@ Por eso este `401` residual se considera, por ahora, **deuda técnica no bloquea
 - no confundir este `401` aislado con una falla total de Mercado Pago
 - revisar primero si existe un `payment processed` para el mismo caso
 - dejar la limpieza del canal legacy como mejora futura si el ruido en logs molesta operativamente
+
+---
+
+## 12. `409 pagos_no_configurados` / `503 pagos_no_disponibles` al abrir checkout, o `503` en el webhook
+
+### Síntoma
+
+- `POST /api/ecommerce/intento-pago` devuelve `409 pagos_no_configurados` o `503 pagos_no_disponibles` (con `Cache-Control: no-store`).
+- El webhook devuelve `404` o `503`.
+
+### Qué significa
+
+Cada tienda cobra con sus propias credenciales, cifradas en `public.empresa_mercadopago`. No hay fallback a una variable global ni a otra tienda.
+
+- `409 pagos_no_configurados`: la tienda no tiene fila o está `inactivo`. No se creó intento ni se llamó a Mercado Pago. El operador debe cargarla con `pnpm mp:credentials set`.
+- `503 pagos_no_disponibles`: falló la lectura de la fila, falta `MP_CREDENTIALS_PRIVATE_KEY_V<key_version>` en el entorno o el descifrado falló. El log `[intento-pago] credentials_unavailable` trae `reason`: `lookup_failed`, `key_missing` o `decryption_failed`.
+- Webhook `404`: la clave del path tiene formato inválido o no existe. Revisar la URL configurada en la aplicación de Mercado Pago de la tienda.
+- Webhook `503` (`store_lookup_failed` o `credentials_unavailable`): falló la lectura de la tienda o no se pudieron descifrar sus secretos (`key_missing` / `decryption_failed`). Mercado Pago reintenta.
+- Webhook `503 legacy_store_not_configured` en la ruta legacy: falta `MP_LEGACY_WEBHOOK_EMPRESA_ID` (o no es un UUID) o esa empresa no tiene fila en `public.empresa_mercadopago`.
+- Webhook `200` con `reason: tienda_inactiva`: la tienda está `inactivo`; el pago no se consulta ni se procesa.
+
+### Revisar
+
+- que la fila de la tienda exista y esté `activo`
+- que la clave privada de su `key_version` esté en Vercel Production (nunca en previews ni desarrollo: allí fallar cerrado es lo esperado)
+- que `MP_LEGACY_WEBHOOK_EMPRESA_ID` esté definido en Production
