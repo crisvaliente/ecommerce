@@ -48,8 +48,10 @@ snapshot ni RPC; fallar la lectura del pedido deja `error` y devuelve 500 seguro
 Sólo la recepción de auditoría cambia ante un rechazo, no intento/pedido/stock.
 
 No se altera la recepción antigua absorbida: redelivery seguirá siendo duplicado.
-La recuperación del pago existente es **T2**, independiente y todavía no provista
-por T1; no borrar/resetear recepciones ni simular el body original no retenido.
+La recuperación del pago existente es **T2**, independiente de T1; su implementación
+local privilegiada y pruebas están en [conciliación TEST](test-payment-reconciliation.md).
+**La aplicación real y su migración siguen sin autorización (T3)**. No borrar/resetear
+recepciones ni simular el body original no retenido.
 No repetir cobros ni generar pedidos para probar esta corrección. El RPC existente
 protege la transición concurrente; las lecturas previas de T1 no constituyen una
 nueva transacción SQL ni una prueba de concurrencia real contra PostgreSQL.
