@@ -7,9 +7,9 @@ import util from "node:util";
 
 import { generateCredentialKeyPair, sealCredential } from "../src/lib/mercadoPagoCredentials.ts";
 
-// W2/W3/W6 (odd/tasks/mercadopago-per-store.md): the per-store webhook route
-// with mocked Supabase and Mercado Pago (no network), two stores with real
-// sealed credentials. Every case asserts every observable effect: response,
+// W2/W3/W5/W6 (odd/tasks/mercadopago-per-store.md): the per-store webhook route
+// and the legacy route pinned to one store, with mocked Supabase and Mercado
+// Pago (no network), stores with real sealed credentials. Every case asserts every observable effect: response,
 // headers, and the reads, writes, RPC and Mercado Pago calls made AND not made.
 
 const require = createRequire(import.meta.url);
@@ -17,6 +17,7 @@ const Module = require("node:module");
 const ts = require("typescript");
 
 const ROUTE_FILE = new URL("../src/pages/api/webhooks/mercadopago/[webhookKey].ts", import.meta.url);
+const LEGACY_ROUTE_FILE = new URL("../src/pages/api/webhooks/mercadopago/index.ts", import.meta.url);
 const CORE_FILE = new URL("../src/lib/mercadoPagoWebhook.ts", import.meta.url).pathname;
 const API_SECURITY_FILE = new URL("../src/lib/apiSecurity.ts", import.meta.url).pathname;
 
@@ -220,7 +221,11 @@ function dependencies({
                 calls.credentialReads.push({ columns, filters });
                 if (lookupError) return { data: null, error: lookupError };
                 const key = filters.find(([column]) => column === "webhook_key")?.[1];
-                return { data: rows[key] ?? null, error: null };
+                const empresaId = filters.find(([column]) => column === "empresa_id")?.[1];
+                const row = key !== undefined
+                  ? rows[key]
+                  : Object.values(rows).find((candidate) => candidate.empresa_id === empresaId);
+                return { data: row ?? null, error: null };
               },
             };
             return builder;
@@ -333,6 +338,7 @@ const OPTIONAL_ENV_KEYS = [
   "MP_WEBHOOK_DEBUG_FULL",
   "MERCADOPAGO_ACCESS_TOKEN",
   "MERCADOPAGO_WEBHOOK_SECRET",
+  "MP_LEGACY_WEBHOOK_EMPRESA_ID",
 ];
 
 // Fixes env, Date.now, fetch and console, loads `load()` through the mocked
@@ -372,23 +378,23 @@ async function withEnvironment({ mocks, mockedFetch }, { env = {} } = {}, load, 
   }
 }
 
-async function loadRoute() {
-  const source = await readFile(ROUTE_FILE, "utf8");
+async function loadRoute(routeFile = ROUTE_FILE) {
+  const source = await readFile(routeFile, "utf8");
   const compiled = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-    fileName: "[webhookKey].ts",
+    fileName: routeFile.pathname.split("/").pop(),
   }).outputText;
-  const loaded = new Module(ROUTE_FILE.pathname);
-  loaded.filename = ROUTE_FILE.pathname;
+  const loaded = new Module(routeFile.pathname);
+  loaded.filename = routeFile.pathname;
   loaded.paths = Module._nodeModulePaths(process.cwd());
-  loaded._compile(compiled, ROUTE_FILE.pathname);
+  loaded._compile(compiled, routeFile.pathname);
   return loaded.exports.default;
 }
 
-async function deliver({ req, env, ...dependencyOptions }) {
+async function deliver({ req, env, routeFile = ROUTE_FILE, ...dependencyOptions }) {
   const deps = dependencies(dependencyOptions);
   const res = response();
-  const logs = await withEnvironment(deps, { env }, loadRoute, async (handler, captured) => {
+  const logs = await withEnvironment(deps, { env }, () => loadRoute(routeFile), async (handler, captured) => {
     await handler(req, res);
     return captured;
   });
@@ -1464,4 +1470,313 @@ test("W6 the lines that identify a rejection carry the reason and the company, n
   assert.deepEqual(missingKey.logs.map((entry) => [entry.level, entry.args[0], entry.args[1]]), [
     ["error", "[mp-webhook] credentials_unavailable", { traceId: REQUEST_ID, empresaId: STORE_B.empresaId, reason: "key_missing" }],
   ]);
+});
+
+// --- W5 legacy route pinned to one store ---------------------------------------
+// POST /api/webhooks/mercadopago serves preferences created before W4. It acts
+// as the one store named by MP_LEGACY_WEBHOOK_EMPRESA_ID (here store A): that
+// row's credentials, the same safe handling as the store route, and attempts
+// without mp_user_id of that company are accepted too.
+
+const LEGACY_ENV = { MP_LEGACY_WEBHOOK_EMPRESA_ID: STORE_A.empresaId };
+const UNKNOWN_EMPRESA_ID = "99999999-9999-4999-8999-999999999999";
+
+function legacyDelivery(target, options = {}) {
+  return delivery(target, { query: { "data.id": options.paymentId ?? target.paymentId }, ...options });
+}
+
+function legacyDeliver({ env, ...options }) {
+  return deliver({ routeFile: LEGACY_ROUTE_FILE, env: { ...LEGACY_ENV, ...env }, ...options });
+}
+
+const legacyRead = (empresaId = STORE_A.empresaId) => [[["empresa_id", empresaId]]];
+const legacyAttemptRead = (attemptId = STORE_A.attemptId) => [[
+  ["id", attemptId],
+  ["empresa_id", STORE_A.empresaId],
+  ["or", `mp_user_id.is.null,mp_user_id.eq.${STORE_A.mpUserId}`],
+]];
+const unstampedAttempt = (overrides = {}) => [{ id: STORE_A.attemptId, empresa_id: STORE_A.empresaId, mp_user_id: null, ...overrides }];
+
+function legacyProcessed(overrides = {}) {
+  return processedEffects(STORE_A, { credentialReads: legacyRead(), attemptReads: legacyAttemptRead(), ...overrides });
+}
+
+function legacyAbsorbedAfterReceipt(reason, overrides = {}) {
+  return absorbedAfterReceipt(STORE_A, reason, {
+    credentialReads: legacyRead(),
+    attemptReads: legacyAttemptRead(),
+    fetches: [fetchOf(STORE_A)],
+    ...overrides,
+  });
+}
+
+const legacyNotConfigured = { error: "legacy_store_not_configured" };
+
+test("W5 an attempt of the pinned company without mp_user_id (created before the switch) is processed with that store's credentials", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_A), attempts: unstampedAttempt() });
+  assert.deepEqual(effects(result), legacyProcessed());
+  assert.deepEqual(result.calls.order, [
+    "credentials.read", "receipt.insert", "fetch", "attempt.read", "attempt.update", "rpc", "receipt.update",
+  ]);
+});
+
+test("W5 an attempt stamped with the pinned store's account is processed too", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_A) });
+  assert.deepEqual(effects(result), legacyProcessed());
+});
+
+test("W5 the row is read by the pinned company id only and with the same columns as the store route", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_A) });
+  assert.deepEqual(result.calls.credentialReads, [{
+    columns: "empresa_id, mp_user_id, live_mode, access_token_enc, webhook_secret_enc, previous_webhook_secret_enc, previous_secret_valid_until, key_version, estado",
+    filters: [["empresa_id", STORE_A.empresaId]],
+  }]);
+});
+
+test("W5 the pinned company is the one named by the variable, not a default store", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_B), env: { MP_LEGACY_WEBHOOK_EMPRESA_ID: STORE_B.empresaId } });
+  assert.deepEqual(effects(result), processedEffects(STORE_B, {
+    credentialReads: legacyRead(STORE_B.empresaId),
+    attemptReads: [[
+      ["id", STORE_B.attemptId],
+      ["empresa_id", STORE_B.empresaId],
+      ["or", `mp_user_id.is.null,mp_user_id.eq.${STORE_B.mpUserId}`],
+    ]],
+  }));
+});
+
+test("W5 an attempt that does not belong to the pinned store is absorbed intento_de_otra_tienda: no update, no RPC", async (t) => {
+  const cases = {
+    "a payment of the pinned account carrying another store's attempt": {
+      payments: paymentsWith(STORE_A, { external_reference: STORE_B.attemptId }),
+      attemptId: STORE_B.attemptId,
+    },
+    "an unstamped attempt of another company": { attempts: unstampedAttempt({ empresa_id: STORE_B.empresaId }) },
+    "an attempt of the pinned company stamped with another account": { attempts: unstampedAttempt({ mp_user_id: 999 }) },
+    "no such attempt": { attempts: [] },
+  };
+  for (const [name, { attemptId, ...options }] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const result = await legacyDeliver({ req: legacyDelivery(STORE_A), ...options });
+      assert.deepEqual(effects(result), legacyAbsorbedAfterReceipt("intento_de_otra_tienda", {
+        attemptReads: legacyAttemptRead(attemptId),
+      }));
+      assert.deepEqual(result.calls.order, ["credentials.read", "receipt.insert", "fetch", "attempt.read", "receipt.update"]);
+    });
+  }
+});
+
+test("W5 a missing variable (or a blank or malformed one) answers 503 no-store, creates no client and writes nothing", async (t) => {
+  for (const [name, value] of [["missing", undefined], ["blank", ""], ["whitespace", "   "], ["not a uuid", "raeyz"]]) {
+    await t.test(name, async () => {
+      const result = await legacyDeliver({ req: legacyDelivery(STORE_A), env: { MP_LEGACY_WEBHOOK_EMPRESA_ID: value } });
+      assert.deepEqual(effects(result), expected({ status: 503, body: legacyNotConfigured, noStore: true, clients: 0 }));
+      assert.deepEqual(result.calls.order, []);
+      assert.deepEqual(
+        result.logs.map((entry) => [entry.level, entry.args[0], entry.args[1]]),
+        [["error", "[mp-webhook] legacy_store_not_configured", { traceId: REQUEST_ID, reason: "variable_missing" }]],
+      );
+    });
+  }
+});
+
+test("W5 a pinned company without a credentials row answers 503 no-store after one lookup and writes nothing", async () => {
+  const result = await legacyDeliver({
+    req: legacyDelivery(STORE_A),
+    env: { MP_LEGACY_WEBHOOK_EMPRESA_ID: UNKNOWN_EMPRESA_ID },
+  });
+  assert.deepEqual(effects(result), expected({
+    status: 503,
+    body: legacyNotConfigured,
+    noStore: true,
+    credentialReads: legacyRead(UNKNOWN_EMPRESA_ID),
+  }));
+  assert.deepEqual(result.calls.order, ["credentials.read"]);
+  assert.deepEqual(
+    result.logs.map((entry) => [entry.level, entry.args[0], entry.args[1]]),
+    [["error", "[mp-webhook] legacy_store_not_configured", { traceId: REQUEST_ID, reason: "row_missing", empresaId: UNKNOWN_EMPRESA_ID }]],
+  );
+});
+
+test("W5 a failed lookup answers 503 no-store and writes nothing, so Mercado Pago retries", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_A), lookupError: { message: "db down" } });
+  assert.deepEqual(effects(result), expected({
+    status: 503,
+    body: { error: "store_lookup_failed" },
+    noStore: true,
+    credentialReads: legacyRead(),
+  }));
+  assert.deepEqual(result.calls.order, ["credentials.read"]);
+});
+
+test("W5 a missing Supabase variable answers 500 server_misconfigured and touches nothing", async () => {
+  for (const missing of ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]) {
+    const result = await legacyDeliver({ req: legacyDelivery(STORE_A), env: { [missing]: undefined } });
+    assert.deepEqual(effects(result), expected({ status: 500, body: { error: "server_misconfigured" }, clients: 0 }), missing);
+    const [line] = result.logs.filter((entry) => entry.args[0] === "[mp-webhook] server_misconfigured").map((entry) => entry.args[1]);
+    assert.deepEqual(line, {
+      traceId: REQUEST_ID,
+      hasSupabaseUrl: missing !== "NEXT_PUBLIC_SUPABASE_URL",
+      hasServiceRole: missing !== "SUPABASE_SERVICE_ROLE_KEY",
+    });
+  }
+});
+
+test("W5 a non-POST request answers 405 and touches nothing", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_A, { method: "GET" }) });
+  assert.deepEqual(effects(result), expected({ status: 405, body: { error: "method_not_allowed" }, clients: 0 }));
+});
+
+test("W5 an inactive pinned store absorbs a verified delivery with a receipt carrying empresa_id and never fetches the payment", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_A), rows: inactiveRows() });
+  assert.deepEqual(effects(result), expected({
+    body: absorbed("tienda_inactiva"),
+    credentialReads: legacyRead(),
+    receiptInserts: [receiptFor(STORE_A)],
+    receiptUpdates: [{ estado: "absorbido", detalle: "tienda_inactiva" }],
+  }));
+  assert.deepEqual(result.calls.order, ["credentials.read", "receipt.insert", "receipt.update"]);
+});
+
+test("W5 an inactive pinned store answers 401 to an invalid signature, with no receipt", async () => {
+  const result = await legacyDeliver({ req: legacyDelivery(STORE_A, { secret: "not-the-secret" }), rows: inactiveRows() });
+  assert.deepEqual(effects(result), expected({
+    status: 401,
+    body: { error: "invalid_webhook_signature" },
+    credentialReads: legacyRead(),
+  }));
+  assert.deepEqual(result.calls.order, ["credentials.read"]);
+});
+
+test("W5 an inactive pinned store whose secrets cannot be decrypted is absorbed without a receipt or retry", async () => {
+  const result = await legacyDeliver({
+    req: legacyDelivery(STORE_A),
+    rows: inactiveRows(),
+    env: { MP_CREDENTIALS_PRIVATE_KEY_V1: undefined },
+  });
+  assert.deepEqual(effects(result), expected({ body: absorbed("tienda_inactiva"), credentialReads: legacyRead() }));
+  assert.equal(result.headers["Cache-Control"], undefined);
+  assert.deepEqual(inactiveLines(result), [credentialsUnavailableLine("key_missing")]);
+});
+
+test("W5 a decryption failure of the pinned store answers 503 no-store and nothing else is written or fetched", async (t) => {
+  const sealedA = credentialRow(STORE_A);
+  const cases = {
+    "private key of the row's version is missing": { env: { MP_CREDENTIALS_PRIVATE_KEY_V1: undefined } },
+    "wrong private key": { env: { MP_CREDENTIALS_PRIVATE_KEY_V1: KEY_PAIRS[2].privateKeyPem } },
+    "tampered webhook secret": { rows: rowsByKey({ A: { webhook_secret_enc: `${sealedA.webhook_secret_enc.slice(0, -4)}AAAA` } }) },
+    "tampered access token": { rows: rowsByKey({ A: { access_token_enc: `${sealedA.access_token_enc.slice(0, -4)}AAAA` } }) },
+    "token sealed for another store": { rows: rowsByKey({ A: { access_token_enc: seal({ ...STORE_A, empresaId: STORE_B.empresaId }, "access_token", "x") } }) },
+  };
+  for (const [name, options] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const result = await legacyDeliver({ req: legacyDelivery(STORE_A), ...options });
+      assert.deepEqual(effects(result), expected({
+        status: 503,
+        body: { error: "credentials_unavailable" },
+        noStore: true,
+        credentialReads: legacyRead(),
+      }));
+      assert.deepEqual(result.calls.order, ["credentials.read"]);
+    });
+  }
+});
+
+test("W5 signatures: only the pinned store's secret verifies, and the previous one only inside its window", async () => {
+  const otherStore = await legacyDeliver({ req: legacyDelivery(STORE_A, { secret: STORE_B.secret }) });
+  assert.deepEqual(effects(otherStore), expected({
+    status: 401,
+    body: { error: "invalid_webhook_signature" },
+    credentialReads: legacyRead(),
+  }));
+  const bDelivery = await legacyDeliver({ req: legacyDelivery(STORE_B) });
+  assert.equal(bDelivery.status, 401, "a delivery signed by store B never verifies on the route pinned to A");
+  assert.deepEqual(bDelivery.calls.receiptInserts, []);
+
+  const inside = await legacyDeliver({
+    req: legacyDelivery(STORE_A, { secret: STORE_A.previousSecret }),
+    rows: rowsByKey({ A: previousSecretOverrides(STORE_A, WINDOW_OPEN) }),
+  });
+  assert.deepEqual(effects(inside), legacyProcessed());
+  const after = await legacyDeliver({
+    req: legacyDelivery(STORE_A, { secret: STORE_A.previousSecret }),
+    rows: rowsByKey({ A: previousSecretOverrides(STORE_A, WINDOW_CLOSED) }),
+  });
+  assert.equal(after.status, 401);
+  assert.deepEqual(after.calls.receiptInserts, []);
+});
+
+test("W5 a body or a payment of another seller account or mode is absorbed cuenta_no_coincide", async (t) => {
+  const cases = {
+    "body user_id of another account": { req: legacyDelivery(STORE_A, { body: bodyFor(STORE_A, { user_id: STORE_B.mpUserId }) }), fetched: false },
+    "body live_mode differs": { req: legacyDelivery(STORE_A, { body: bodyFor(STORE_A, { live_mode: false }) }), fetched: false },
+    "payment collector of another account": { req: legacyDelivery(STORE_A), payments: paymentsWith(STORE_A, { collector_id: STORE_B.mpUserId }), fetched: true },
+    "payment live_mode differs": { req: legacyDelivery(STORE_A), payments: paymentsWith(STORE_A, { live_mode: false }), fetched: true },
+  };
+  for (const [name, { fetched, ...options }] of Object.entries(cases)) {
+    await t.test(name, async () => {
+      const result = await legacyDeliver(options);
+      assert.deepEqual(effects(result), expected({
+        body: absorbed("cuenta_no_coincide"),
+        credentialReads: legacyRead(),
+        receiptInserts: [receiptFor(STORE_A)],
+        receiptUpdates: [{ estado: "absorbido", detalle: "cuenta_no_coincide" }],
+        fetches: fetched ? [fetchOf(STORE_A)] : [],
+      }));
+    });
+  }
+});
+
+test("W5 a duplicate delivery is absorbed by the existing guards", async () => {
+  const result = await legacyDeliver({ ...SCENARIOS.duplicate(), req: legacyDelivery(STORE_A) });
+  assert.deepEqual(effects(result), expected({
+    body: { ok: true, absorbed: true, reason: "duplicate_delivery", paymentId: STORE_A.paymentId },
+    credentialReads: legacyRead(),
+    receiptInserts: [receiptFor(STORE_A)],
+  }));
+});
+
+test("W5 the global Mercado Pago variables are never read: not required, not used for the token, not used for the signature", async () => {
+  const globals = { MERCADOPAGO_ACCESS_TOKEN: "global-token", MERCADOPAGO_WEBHOOK_SECRET: "global-secret" };
+  const withGlobals = await legacyDeliver({ req: legacyDelivery(STORE_A), env: globals });
+  assert.deepEqual(effects(withGlobals), legacyProcessed());
+  const globalSecret = await legacyDeliver({ req: legacyDelivery(STORE_A, { secret: "global-secret" }), env: globals });
+  assert.equal(globalSecret.status, 401);
+  assert.deepEqual(globalSecret.calls.receiptInserts, []);
+});
+
+test("W5 logs: no token, secret, ciphertext, webhook_key or private key appears in any log line, and resolved-store lines carry empresa_id", async () => {
+  const sensitive = sensitiveValues();
+  const scenarios = {
+    processed: () => ({ req: legacyDelivery(STORE_A), attempts: unstampedAttempt() }),
+    processedWithDebugLogging: () => ({ req: legacyDelivery(STORE_A), env: { MP_WEBHOOK_DEBUG_FULL: "true" } }),
+    otherStoreAttempt: () => ({ req: legacyDelivery(STORE_A), attempts: [] }),
+    invalidSignature: () => ({ req: legacyDelivery(STORE_A, { secret: "not-the-secret" }) }),
+    inactive: () => ({ req: legacyDelivery(STORE_A), rows: inactiveRows() }),
+    inactiveWithoutKeys: () => ({ req: legacyDelivery(STORE_A), rows: inactiveRows(), env: { MP_CREDENTIALS_PRIVATE_KEY_V1: undefined } }),
+    decryptionFailure: () => ({ req: legacyDelivery(STORE_A), env: { MP_CREDENTIALS_PRIVATE_KEY_V1: undefined } }),
+    accountMismatch: () => ({ req: legacyDelivery(STORE_A), payments: paymentsWith(STORE_A, { collector_id: STORE_B.mpUserId }) }),
+    upstreamErrorEchoingTheToken: () => ({
+      req: legacyDelivery(STORE_A),
+      fetchResult: () => ({ ok: false, status: 500, async text() { return `upstream error for ${STORE_A.token}`; } }),
+    }),
+    lookupFailure: () => ({ req: legacyDelivery(STORE_A), lookupError: { message: "db down" } }),
+    rowMissing: () => ({ req: legacyDelivery(STORE_A), env: { MP_LEGACY_WEBHOOK_EMPRESA_ID: UNKNOWN_EMPRESA_ID } }),
+    variableMissing: () => ({ req: legacyDelivery(STORE_A), env: { MP_LEGACY_WEBHOOK_EMPRESA_ID: undefined } }),
+  };
+  const withoutStore = new Set(["lookupFailure", "variableMissing"]);
+  let lines = 0;
+  for (const [name, scenario] of Object.entries(scenarios)) {
+    const result = await legacyDeliver(scenario());
+    for (const { args } of result.logs) {
+      lines += 1;
+      const text = [util.inspect(args, { depth: 10, breakLength: Infinity }), JSON.stringify(args)].join("\n");
+      for (const value of sensitive) assert.ok(!text.includes(value), `${name}: log line leaks a sensitive value: ${String(args[0])}`);
+      if (!withoutStore.has(name) && name !== "rowMissing") {
+        assert.equal(args[1]?.empresaId, STORE_A.empresaId, `${name}: ${String(args[0])} carries empresa_id`);
+      }
+    }
+    assert.equal(result.logs.some((entry) => entry.args[0] === "[mp-webhook] signature_compare_full"), false, name);
+  }
+  assert.ok(lines > 30, `expected the matrix to produce log lines, got ${lines}`);
 });

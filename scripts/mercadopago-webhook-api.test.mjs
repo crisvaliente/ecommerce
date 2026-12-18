@@ -4,9 +4,14 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import test from "node:test";
 
-// W1 (odd/tasks/mercadopago-per-store.md): characterization of the CURRENT
-// webhook handler. It pins today's behavior with mocked Supabase and fetch;
-// it must keep passing unchanged when the handler is refactored (W2).
+import { generateCredentialKeyPair, sealCredential } from "../src/lib/mercadoPagoCredentials.ts";
+
+// W1 (odd/tasks/mercadopago-per-store.md): characterization of the legacy
+// webhook handler with mocked Supabase and fetch. It was written against the
+// global-credentials handler (T9) and updated deliberately for W5, when the
+// route became pinned to one store: its token and secret now come from that
+// store's sealed credentials (the same values as before), and its account and
+// attempt checks are those of a store route.
 
 const require = createRequire(import.meta.url);
 const Module = require("node:module");
@@ -15,6 +20,10 @@ const ts = require("typescript");
 const WEBHOOK_FILE = new URL("../src/pages/api/webhooks/mercadopago/index.ts", import.meta.url);
 const API_SECURITY_FILE = new URL("../src/lib/apiSecurity.ts", import.meta.url).pathname;
 
+const LEGACY_EMPRESA_ID = "11111111-1111-4111-8111-111111111111";
+const MP_USER_ID = 100001;
+const ACCOUNT_FIELDS = { live_mode: true, user_id: MP_USER_ID };
+const KEY_PAIR = generateCredentialKeyPair();
 const WEBHOOK_SECRET = "webhook-secret-test";
 const ACCESS_TOKEN = "access-token-test";
 const NOW_SECONDS = 1_800_000_000;
@@ -23,14 +32,35 @@ const INTENTO_ID = "55555555-5555-4555-8555-555555555555";
 const REQUEST_ID = "req-0001";
 const PAYMENT_URL = `https://api.mercadopago.com/v1/payments/${PAYMENT_ID}`;
 
+const seal = (field, plaintext) => sealCredential({
+  publicKeyPem: KEY_PAIR.publicKeyPem,
+  plaintext,
+  empresaId: LEGACY_EMPRESA_ID,
+  field,
+  keyVersion: 1,
+});
+const STORE_ROW = {
+  empresa_id: LEGACY_EMPRESA_ID,
+  mp_user_id: MP_USER_ID,
+  live_mode: true,
+  access_token_enc: seal("access_token", ACCESS_TOKEN),
+  webhook_secret_enc: seal("webhook_secret", WEBHOOK_SECRET),
+  previous_webhook_secret_enc: null,
+  previous_secret_valid_until: null,
+  key_version: 1,
+  estado: "activo",
+};
+
 const BASE_ENV = {
   NEXT_PUBLIC_SUPABASE_URL: "http://127.0.0.1:54321",
   SUPABASE_SERVICE_ROLE_KEY: "service-test-key",
-  MERCADOPAGO_ACCESS_TOKEN: ACCESS_TOKEN,
-  MERCADOPAGO_WEBHOOK_SECRET: WEBHOOK_SECRET,
+  MP_LEGACY_WEBHOOK_EMPRESA_ID: LEGACY_EMPRESA_ID,
+  MP_CREDENTIALS_PRIVATE_KEY_V1: KEY_PAIR.privateKeyPem,
   NODE_ENV: "test",
 };
 const OPTIONAL_ENV_KEYS = [
+  "MERCADOPAGO_ACCESS_TOKEN",
+  "MERCADOPAGO_WEBHOOK_SECRET",
   "MP_WEBHOOK_DEV_MODE",
   "MP_WEBHOOK_ALLOW_LOOKUP_FALLBACK",
   "MP_WEBHOOK_MAX_SIGNATURE_AGE_SECONDS",
@@ -71,7 +101,7 @@ function request({ method = "POST", query = { "data.id": PAYMENT_ID }, body, hea
     method,
     query,
     body: body === undefined
-      ? { type: "payment", action: "payment.updated", id: 987654, data: { id: PAYMENT_ID } }
+      ? { type: "payment", action: "payment.updated", id: 987654, ...ACCOUNT_FIELDS, data: { id: PAYMENT_ID } }
       : body,
     headers: headers === undefined
       ? { "x-signature": sign(), "x-request-id": REQUEST_ID, "x-forwarded-for": ip ?? uniqueIp() }
@@ -92,7 +122,15 @@ function response() {
 }
 
 function approvedPayment(overrides = {}) {
-  return { id: Number(PAYMENT_ID), status: "approved", status_detail: "accredited", external_reference: INTENTO_ID, ...overrides };
+  return {
+    id: Number(PAYMENT_ID),
+    status: "approved",
+    status_detail: "accredited",
+    external_reference: INTENTO_ID,
+    collector_id: MP_USER_ID,
+    live_mode: true,
+    ...overrides,
+  };
 }
 
 function dependencies({
@@ -104,20 +142,37 @@ function dependencies({
   intentoUpdateError = null,
   rpcData = [RPC_APPROVED],
   rpcError = null,
+  storeRow = STORE_ROW,
 } = {}) {
   const calls = {
     clients: [],
     order: [],
+    credentialReads: [],
     receiptInserts: [],
     receiptUpdates: [],
     intentoReads: [],
+    intentoFilters: [],
     intentoUpdates: [],
+    intentoUpdateFilters: [],
     rpc: [],
     fetches: [],
   };
 
   const client = {
     from(table) {
+      // The pinned store's row is read before anything else; it is recorded
+      // apart from `order`, which tracks writes, RPC and Mercado Pago calls.
+      if (table === "empresa_mercadopago") {
+        const filters = [];
+        const builder = {
+          eq(column, value) { filters.push([column, value]); return builder; },
+          async maybeSingle() {
+            calls.credentialReads.push(filters);
+            return { data: storeRow, error: null };
+          },
+        };
+        return { select() { return builder; } };
+      }
       if (table === "webhook_recepcion_mp") {
         return {
           async insert(payload) {
@@ -139,26 +194,31 @@ function dependencies({
       if (table === "intento_pago") {
         return {
           select(columns) {
-            return {
-              eq(column, value) {
-                return {
-                  async maybeSingle() {
-                    calls.order.push("intento.read");
-                    calls.intentoReads.push({ columns, column, value });
-                    return { data: intentoReadError ? null : intentoRow, error: intentoReadError };
-                  },
-                };
+            const filters = [];
+            const builder = {
+              eq(column, value) { filters.push([column, value]); return builder; },
+              or(expression) { filters.push(["or", expression]); return builder; },
+              async maybeSingle() {
+                calls.order.push("intento.read");
+                calls.intentoReads.push({ columns, column: filters[0][0], value: filters[0][1] });
+                calls.intentoFilters.push(filters);
+                return { data: intentoReadError ? null : intentoRow, error: intentoReadError };
               },
             };
+            return builder;
           },
           update(values) {
-            return {
-              async eq(column, value) {
+            const filters = [];
+            const builder = {
+              eq(column, value) { filters.push([column, value]); return builder; },
+              then(resolve) {
                 calls.order.push("intento.update");
-                calls.intentoUpdates.push({ values, column, value });
-                return { error: intentoUpdateError };
+                calls.intentoUpdates.push({ values, column: filters[0][0], value: filters[0][1] });
+                calls.intentoUpdateFilters.push(filters);
+                resolve({ error: intentoUpdateError });
               },
             };
+            return builder;
           },
         };
       }
@@ -254,9 +314,12 @@ function logged(result, message) {
   return result.logs.filter((entry) => entry.args[0] === message).map((entry) => entry.args[1]);
 }
 
-function assertNothingTouched(result) {
-  assert.deepEqual(result.calls.clients, [], "no Supabase client is created");
-  assert.deepEqual(result.calls.order, [], "no receipt, DB, RPC or Mercado Pago call happens");
+// The pinned store's row is read (one client, one read) before any delivery is
+// judged, so its secret can verify the signature; nothing else is touched.
+function assertNothingTouched(result, { storeResolved = true } = {}) {
+  assert.equal(result.calls.clients.length, storeResolved ? 1 : 0, "the Supabase client is created only to resolve the pinned store");
+  assert.equal(result.calls.credentialReads.length, storeResolved ? 1 : 0, "the pinned store is read once");
+  assert.deepEqual(result.calls.order, [], "no receipt, DB write, RPC or Mercado Pago call happens");
 }
 
 const INVALID_SIGNATURE = { status: 401, body: { error: "invalid_webhook_signature" } };
@@ -272,7 +335,7 @@ test("W1 method: a non-POST request answers 405 with rate-limit headers and touc
     const result = await deliver({ req: request({ method }) });
     assert.deepEqual(outcome(result), { status: 405, body: { error: "method_not_allowed" } }, method);
     assert.deepEqual(result.headers, { "X-RateLimit-Limit": "120", "X-RateLimit-Remaining": "119", "Retry-After": "60" });
-    assertNothingTouched(result);
+    assertNothingTouched(result, { storeResolved: false });
   }
 });
 
@@ -300,7 +363,8 @@ test("W1 rate limit: 120 requests per client per minute pass, the 121st answers 
     body: { error: "rate_limit_exceeded" },
   });
   assert.deepEqual(responses[120].headers, { "X-RateLimit-Limit": "120", "X-RateLimit-Remaining": "0", "Retry-After": "60" });
-  assert.deepEqual(deps.calls.clients, []);
+  assert.equal(deps.calls.clients.length, 120, "only the 120 accepted requests resolve the pinned store");
+  assert.equal(deps.calls.credentialReads.length, 120);
   assert.deepEqual(deps.calls.order, []);
 });
 
@@ -320,21 +384,31 @@ test("W1 rate limit: the budget is per client address", async () => {
   });
 });
 
-test("W1 configuration: any missing server variable answers 500 server_misconfigured and touches nothing", async () => {
-  for (const missing of [
-    "NEXT_PUBLIC_SUPABASE_URL",
-    "SUPABASE_SERVICE_ROLE_KEY",
-    "MERCADOPAGO_ACCESS_TOKEN",
-    "MERCADOPAGO_WEBHOOK_SECRET",
-  ]) {
+test("W1 configuration: a missing Supabase variable answers 500 server_misconfigured and touches nothing", async () => {
+  for (const missing of ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]) {
     const result = await deliver({ env: { [missing]: undefined } });
     assert.deepEqual(outcome(result), { status: 500, body: { error: "server_misconfigured" } }, missing);
-    assertNothingTouched(result);
+    assertNothingTouched(result, { storeResolved: false });
     const [line] = logged(result, "[mp-webhook] server_misconfigured");
     assert.equal(line.hasSupabaseUrl, missing !== "NEXT_PUBLIC_SUPABASE_URL");
-    assert.equal(line.hasMpAccessToken, missing !== "MERCADOPAGO_ACCESS_TOKEN");
-    assert.equal(line.hasWebhookSecret, missing !== "MERCADOPAGO_WEBHOOK_SECRET");
+    assert.equal(line.hasServiceRole, missing !== "SUPABASE_SERVICE_ROLE_KEY");
   }
+});
+
+test("W5 configuration: the global Mercado Pago variables are gone; a missing pinned store answers 503 no-store and touches nothing", async () => {
+  const withoutGlobals = await deliver();
+  assert.equal(withoutGlobals.status, 200, "the route needs neither MERCADOPAGO_ACCESS_TOKEN nor MERCADOPAGO_WEBHOOK_SECRET");
+
+  const missing = await deliver({ env: { MP_LEGACY_WEBHOOK_EMPRESA_ID: undefined } });
+  assert.deepEqual(outcome(missing), { status: 503, body: { error: "legacy_store_not_configured" } });
+  assert.equal(missing.headers["Cache-Control"], "no-store");
+  assertNothingTouched(missing, { storeResolved: false });
+
+  const noRow = await deliver({ storeRow: null });
+  assert.deepEqual(outcome(noRow), { status: 503, body: { error: "legacy_store_not_configured" } });
+  assert.equal(noRow.headers["Cache-Control"], "no-store");
+  assert.equal(noRow.calls.credentialReads.length, 1);
+  assert.deepEqual(noRow.calls.order, []);
 });
 
 test("W1 event type: a non-payment notification is absorbed before the signature is checked", async () => {
@@ -351,7 +425,7 @@ test("W1 event type: a non-payment notification is absorbed before the signature
 
 test("W1 event type: the type may come from the query string (topic) and is then processed", async () => {
   const result = await deliver({
-    req: request({ body: { action: "payment.updated", id: 987654 }, query: { topic: "payment", "data.id": PAYMENT_ID } }),
+    req: request({ body: { action: "payment.updated", id: 987654, ...ACCOUNT_FIELDS }, query: { topic: "payment", "data.id": PAYMENT_ID } }),
   });
   assert.equal(result.status, 200);
   assert.equal(result.body.reason, "payment_processed");
@@ -478,13 +552,14 @@ test("W1 receipt: the receipt is registered once, before the fetch, with the ver
     signature_ts: NOW_SECONDS,
     trace_id: REQUEST_ID,
     verification_mode: "signature",
+    empresa_id: LEGACY_EMPRESA_ID,
   }]);
   assert.deepEqual(result.calls.order, ["receipt.insert", "fetch", "intento.read", "intento.update", "rpc", "receipt.update"]);
 });
 
 test("W1 receipt: a body without id or action registers null event id and action", async () => {
   const result = await deliver({
-    req: request({ body: { type: "payment", data: { id: PAYMENT_ID } } }),
+    req: request({ body: { type: "payment", ...ACCOUNT_FIELDS, data: { id: PAYMENT_ID } } }),
   });
   assert.equal(result.status, 200);
   assert.equal(result.calls.receiptInserts[0].provider_event_id, null);
@@ -494,7 +569,7 @@ test("W1 receipt: a body without id or action registers null event id and action
 
 // --- Payment fetch -----------------------------------------------------------
 
-test("W1 fetch: the payment is fetched once with the platform token", async () => {
+test("W1 fetch: the payment is fetched once with the pinned store's token", async () => {
   const result = await deliver();
   assert.deepEqual(result.calls.fetches, [{
     url: PAYMENT_URL,
@@ -510,13 +585,13 @@ test("W1 fetch: the payment is fetched once with the platform token", async () =
   }]);
 });
 
-test("W1 fetch: a Mercado Pago error answers 502, marks the receipt as error and reads no attempt", async () => {
+test("W1 fetch: a Mercado Pago error answers 502 (without the upstream body), marks the receipt as error and reads no attempt", async () => {
   const result = await deliver({
-    fetchResult: () => ({ ok: false, status: 404, async text() { return "not found" }, async json() { return {}; } }),
+    fetchResult: () => ({ ok: false, status: 500, async text() { return "upstream down" }, async json() { return {}; } }),
   });
   assert.deepEqual(outcome(result), {
     status: 502,
-    body: { error: "payment_lookup_failed", detail: `MercadoPago GET /v1/payments/${PAYMENT_ID} failed: 404 not found` },
+    body: { error: "payment_lookup_failed", detail: `MercadoPago GET /v1/payments/${PAYMENT_ID} failed: 500` },
   });
   assert.deepEqual(result.calls.order, ["receipt.insert", "fetch", "receipt.update"]);
   assert.equal(result.calls.receiptUpdates[0].values.estado, "error");
@@ -526,6 +601,21 @@ test("W1 fetch: a Mercado Pago error answers 502, marks the receipt as error and
     { column: "x_request_id", value: REQUEST_ID }
   );
   assert.equal(result.calls.rpc.length, 0);
+});
+
+test("W5 fetch: a payment Mercado Pago cannot show to the pinned store's token (404/403) is absorbed, reads no attempt", async (t) => {
+  for (const status of [404, 403]) {
+    await t.test(String(status), async () => {
+      const result = await deliver({
+        fetchResult: () => ({ ok: false, status, async text() { return "not found" }, async json() { return {}; } }),
+      });
+      assert.deepEqual(outcome(result), { status: 200, body: { ok: true, absorbed: true, reason: "payment_lookup_failed" } });
+      assert.deepEqual(result.calls.order, ["receipt.insert", "fetch", "receipt.update"]);
+      assert.equal(result.calls.receiptUpdates[0].values.estado, "absorbido");
+      assert.equal(result.calls.receiptUpdates[0].values.detalle, "payment_lookup_failed");
+      assert.equal(result.calls.rpc.length, 0);
+    });
+  }
 });
 
 test("W1 fetch: a network failure answers 502 with the error message and no attempt read", async () => {
@@ -558,27 +648,34 @@ test("W1 absorbed: a payment without external_reference (e.g. a Point in-store s
   }
 });
 
-test("W1 absorbed: an unknown payment attempt is not correlatable and changes nothing", async () => {
+test("W1 absorbed: an unknown payment attempt is not an attempt of the pinned store and changes nothing", async () => {
   const result = await deliver({ intentoRow: null });
   assert.deepEqual(outcome(result), {
     status: 200,
-    body: { ok: true, absorbed: true, reason: "payment_not_correlatable" },
+    body: { ok: true, absorbed: true, reason: "intento_de_otra_tienda" },
   });
   assert.deepEqual(result.calls.order, ["receipt.insert", "fetch", "intento.read", "receipt.update"]);
   assert.deepEqual(result.calls.intentoReads, [{ columns: "id", column: "id", value: INTENTO_ID }]);
   assert.equal(result.calls.receiptUpdates[0].values.estado, "absorbido");
-  assert.equal(result.calls.receiptUpdates[0].values.detalle, "payment_not_correlatable");
+  assert.equal(result.calls.receiptUpdates[0].values.detalle, "intento_de_otra_tienda");
   assert.equal(result.calls.intentoUpdates.length, 0);
   assert.equal(result.calls.rpc.length, 0);
 });
 
-test("W1 absorbed: the attempt is looked up by the external reference only (no company filter)", async () => {
+test("W5 absorbed: the attempt is looked up by the external reference AND the pinned company, unstamped or stamped with its account", async () => {
   const result = await deliver({ payment: approvedPayment({ external_reference: `  ${INTENTO_ID}  ` }) });
   assert.equal(result.status, 200);
   assert.deepEqual(result.calls.intentoReads, [{ columns: "id", column: "id", value: INTENTO_ID }]);
+  assert.deepEqual(result.calls.intentoFilters, [[
+    ["id", INTENTO_ID],
+    ["empresa_id", LEGACY_EMPRESA_ID],
+    ["or", `mp_user_id.is.null,mp_user_id.eq.${MP_USER_ID}`],
+  ]]);
   assert.deepEqual(result.calls.intentoUpdates.map((update) => ({ column: update.column, value: update.value })), [
     { column: "id", value: INTENTO_ID },
   ]);
+  assert.deepEqual(result.calls.intentoUpdateFilters, [[["id", INTENTO_ID], ["empresa_id", LEGACY_EMPRESA_ID]]]);
+  assert.deepEqual(result.calls.credentialReads, [[["empresa_id", LEGACY_EMPRESA_ID]]]);
 });
 
 test("W1 absorbed: a status without internal meaning stores the snapshot but never calls the RPC", async (t) => {
@@ -754,8 +851,10 @@ test("W1 database failures: reading or updating the attempt answers 500 and neve
 
 test("W1 unexpected errors: an exception in processing answers 500 webhook_processing_failed", async () => {
   const deps = dependencies();
+  const storeLookupClient = deps.mocks["@supabase/supabase-js"].createClient();
   deps.mocks["@supabase/supabase-js"].createClient = () => ({
-    from() {
+    from(table) {
+      if (table === "empresa_mercadopago") return storeLookupClient.from(table);
       return {
         async insert() { throw new Error("boom"); },
         update() { return { async eq() { return { error: null }; } }; },
@@ -778,8 +877,16 @@ const DEV_BYPASS_REQUEST = (headers = { "x-dev-webhook-bypass": "1" }) => reques
     type: "payment",
     action: "payment.updated",
     id: 987654,
+    ...ACCOUNT_FIELDS,
     data: { id: PAYMENT_ID },
-    dev_mock_payment: { id: PAYMENT_ID, status: "approved", status_detail: "accredited", external_reference: INTENTO_ID },
+    dev_mock_payment: {
+      id: PAYMENT_ID,
+      status: "approved",
+      status_detail: "accredited",
+      external_reference: INTENTO_ID,
+      collector_id: MP_USER_ID,
+      live_mode: true,
+    },
   },
 });
 
