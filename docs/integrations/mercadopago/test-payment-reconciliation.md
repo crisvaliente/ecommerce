@@ -1,9 +1,16 @@
 # Conciliación local TEST sin nuevo cobro (T2)
 
-**Implementación verificable; aplicación real todavía NO autorizada.** T2 sólo
-agrega código, migración y pruebas aisladas. T3 requiere presentar los resultados,
-revisión independiente y una autorización humana posterior, también para aplicar
-la migración. No ejecutar migraciones ni el comando contra FG durante T2.
+**T3 completada en FG local TEST:** migración aplicada, registrada y pago existente
+conciliado una sola vez con autorización humana. Lectura directa e independiente:
+pedido pagado, intento aprobado, stock **34 → 33**, una prueba durable y recepción,
+vencimiento original, historial anterior y stock ajeno sin cambios.
+
+El respaldo privado incluye datos y esquema; se verificó la lectura completa del
+archivo, **no una restauración efectiva**. No hubo otro cobro ni activación de
+producción. Esto no demuestra un nuevo checkout ni una entrega/redelivery del
+webhook. No repetir el apply del caso recuperado como prueba de idempotencia.
+Cualquier otra recuperación requiere su propia autorización y verificación.
+Evidencia detallada: `odd/tasks/fg-test-mode-recovery.md`, L23–L31.
 
 ## Camino del operador, después de autorización separada
 

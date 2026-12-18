@@ -1,5 +1,28 @@
 # Gate 6 — Mercado Pago per store (DESIGN ONLY, implementation not authorized)
 
+## Current checkpoint — Gate 6 closure and publication (2026-12-15)
+
+**One fresh FG TEST purchase is proven; full Gate 6 is not closed and production remains blocked.** This checkpoint supersedes historical design-only, pending-concurrency and no-sandbox-success statements below only within its evidence scope. It does not start a Raeyz launch checklist.
+
+### Proven, with evidence boundaries
+
+- Fresh order `c80d87f1-7d3a-4646-933b-5dd6f69a4252`, payment `195514478234`, **34 UYU**: human provider/HTTPS return confirmation plus parent direct READ ONLY pre/post checks prove signed, FG-attributed webhook processing, exact approved attempt, paid/consolidated/unblocked order, stock **33→32**, and **zero recovery proofs**. See [purchase checkpoint](fg-mercadopago-test-runbook.md#current-checkpoint--successful-fresh-test-purchase-2026-12-15). Earlier recovery **34→33** is separate, never reapplied.
+- Automated evidence is not missing live evidence: W7 mocked two-store handler/refusal/legacy coverage is recorded in L30–L35; [receipt isolation L4, L8, L10](mercadopago-receipt-isolation.md#log) supersedes the historical global-uniqueness blocker with locally tested, independently verified and reviewed migration/scoped updates. [Processing concurrency L6–L8](mercadopago-processing-concurrency.md#log), commit `d7dc054`, proves 24 concurrent deliveries through public handlers and real local DB/RPC, one consolidation/deduction per payment, other-store preservation, 2/2 cases. Mercado Pago fetch was mocked: this is not live provider concurrency.
+- [Mode/recovery T1–T3 and L20–L31](fg-test-mode-recovery.md) record reviewed T1 `f6a24b0`, T2 `4f34a2e`, isolated SQL/ACL/idempotence/concurrency checks and the separate completed recovery. Do not request those already-proven checks again or reapply recovery. Production provisioning remains unproven: the local CLI repair explicitly leaves `--target linked` unsupported (correction notes below).
+
+### Required to close Gate 6 / pass its production boundary
+
+- [ ] Complete only the outstanding **live sandbox** acceptance from S6 / the sandbox table: two Uruguay TEST sellers with their own applications/secrets and a TEST buyer; symmetric approved purchases with the other tenant unchanged, rejected/pending outcomes, no-credentials refusal, cross-route signature/account/collector/reference isolation, duplicate delivery with no second deduction, unrelated Point payment absorption, and a pre-switch legacy preference processed for Raeyz. W7 mocks/SQL tests support these controls but do not close this live matrix; this FG run lacks a tenant-wide unchanged fingerprint, live redelivery/idempotence/concurrency evidence and cart-clear verification. Live provider concurrency is not a separate requirement in the sandbox table; cart clearing is outside Gate 6 acceptance. Plan remaining cases before separately authorizing any run; do not replay old terminal receipts to obtain fresh consolidation.
+- [ ] Finish/reconcile W8 and PR #57 rollout documentation against the later isolation/mode/recovery changes: supported operator provisioning path before production, per-store webhook/secret setup, `MP_LEGACY_WEBHOOK_EMPRESA_ID`, in-flight legacy handling, rollback, and the **30 days without legacy traffic** sunset. Keep globals only as rollback until that condition; no premature legacy removal.
+- [ ] Before any production migration/switch: obtain a **fresh successfully restored isolated backup**, check project availability on the free plan, close credential/route exposure remediation with the owner (the lab waiver is temporary), ensure production-only key custody and public webhook reachability, then separately authorize the coordinated rollout. The TEST purchase does not satisfy these gates. No historical backup search or new backup operation is requested now.
+
+### Publication boundary — documentation first, no remote mutation authorized
+
+- Parent-observed remote state: open **PR #56** `feat/mercadopago-preferences-per-store → master` and **PR #57** `docs/mercadopago-rollout-runbook → master`; remote preferences `e6b036d`, remote master `1fe6514`. No remote `feat/mercadopago-webhook-per-store` or `slice/g63-*` heads were present.
+- Local HEAD **`056d1a9`** on `feat/mercadopago-webhook-per-store` is **29 commits ahead** of its preferences tracking ref. Local `slice/g63-1` through `slice/g63-10` retain the original reviewable snapshot through `11151d0` (including concurrency `d7dc054`); later reviewed T1/T2 fixes must not be omitted.
+- Minimum next publication work: parent saves **only these inserted checkpoint sections**, preserving all pre-existing dirty documentation/scratch; prepare a dependency-ordered map of G6-3 slices plus later fixes and their review evidence, reconcile #56/#57, then request authorization for scoped pushes/PRs. Do not publish the accumulated branch as one giant PR. Refresh actual remote master before deciding branch-chain updates or mergeability; local refs prove neither. No push, PR creation, merge, deploy or production change is authorized by this checkpoint.
+
+
 Each store charges with its own Mercado Pago account: its own credentials, encrypted at rest; preferences created with its token; one webhook route per store that verifies, fetches and updates only that store's payments. Decision record: `docs/architecture/decisiones/0003-mercadopago-credenciales-por-comercio.md`.
 Status 2026-11-02: documentation and design only. No code, infrastructure or production change. Implementation (and the platform-domain gate P1) need separate authorization.
 
