@@ -171,6 +171,10 @@ function dependencies({
   rows = rowsByKey(),
   attempts = defaultAttempts(),
   payments = defaultPayments(),
+  identity = { id: STORE_T.mpUserId, site_id: "MLU", tags: ["test_user"] },
+  identityResult = null,
+  orders = [{ id: "test-order", empresa_id: STORE_T.empresaId, total: "34.00" }],
+  orderError = null,
   fetchResult = null,
   lookupError = null,
   receiptInsertError = null,
@@ -307,7 +311,7 @@ function dependencies({
                 if (intentoReadThrows) throw intentoReadThrows;
                 if (intentoReadError) return { data: null, error: intentoReadError };
                 const row = attempts.find((candidate) => attemptMatches(candidate, filters));
-                return { data: row ? { id: row.id } : null, error: null };
+                return { data: row ? { id: row.id, pedido_id: row.pedido_id } : null, error: null };
               },
             };
             return builder;
@@ -332,6 +336,19 @@ function dependencies({
           },
         };
       }
+      if (table === "pedido") {
+        return { select() {
+          const filters = [];
+          const builder = {
+            eq(column, value) { filters.push([column, value]); return builder; },
+            async maybeSingle() {
+              calls.order.push("order.read");
+              return { data: orders.find((row) => filters.every(([key, value]) => row[key] === value)) ?? null, error: orderError };
+            },
+          };
+          return builder;
+        } };
+      }
       throw new Error(`unexpected table ${table}`);
     },
     async rpc(name, params) {
@@ -345,6 +362,10 @@ function dependencies({
     calls.order.push("fetch");
     const authorization = options?.headers?.Authorization ?? null;
     calls.fetches.push({ url, authorization });
+    if (url === "https://api.mercadopago.com/users/me") {
+      if (identityResult) return identityResult(options);
+      return { ok: true, async json() { return identity; } };
+    }
     if (fetchResult) return fetchResult();
     const token = authorization?.replace(/^Bearer /, "");
     const paymentId = url.split("/").pop();
@@ -565,6 +586,130 @@ function absorbedAfterReceipt(target, reason, overrides = {}) {
     ...overrides,
   });
 }
+
+function testProviderTrue(options = {}) {
+  const req = delivery(STORE_T);
+  req.body.live_mode = true;
+  return deliver({
+    req,
+    attempts: [{ id: STORE_T.attemptId, empresa_id: STORE_T.empresaId, mp_user_id: STORE_T.mpUserId, pedido_id: "test-order" }],
+    payments: { [STORE_T.token]: { [STORE_T.paymentId]: approvedPayment(STORE_T, { live_mode: true, transaction_amount: 34, currency_id: "UYU" }) } },
+    ...options,
+  });
+}
+
+test("T1 signed local TEST provider true verifies identity and payment before existing RPC", async () => {
+  const result = await testProviderTrue();
+  assert.deepEqual({ status: result.status, body: result.body }, { status: 200, body: processedBody(STORE_T) });
+  assert.deepEqual(result.calls.fetches, [
+    { url: "https://api.mercadopago.com/users/me", authorization: `Bearer ${STORE_T.token}` },
+    fetchOf(STORE_T),
+  ]);
+  assert.deepEqual(result.calls.order, ["credentials.read", "receipt.insert", "fetch", "fetch", "attempt.read", "order.read", "attempt.update", "rpc", "receipt.update"]);
+  assert.equal(result.calls.rpc.length, 1);
+  assert.equal(result.receipts[0].estado, "procesado");
+});
+
+function assertRejectedT1(result, reason, fetches) {
+  assert.deepEqual({ status: result.status, body: result.body }, { status: 200, body: absorbed(reason) });
+  assert.equal(result.calls.fetches.length, fetches);
+  assert.equal(result.calls.attemptUpdates.length, 0);
+  assert.equal(result.calls.rpc.length, 0);
+  assert.equal(result.receipts[0].estado, "absorbido");
+  assert.equal(result.receipts[0].detalle, reason);
+}
+
+test("T1 rejects authenticated wrong account/country/missing or non-array test tags before payment", async () => {
+  for (const identity of [
+    { id: STORE_A.mpUserId, site_id: "MLU", tags: ["test_user"] },
+    { id: STORE_T.mpUserId, site_id: "MLA", tags: ["test_user"] },
+    { id: STORE_T.mpUserId, site_id: "MLU", test_user: true },
+    { id: STORE_T.mpUserId, site_id: "MLU", tags: "test_user" },
+    { site_id: "MLU", tags: ["test_user"] },
+  ]) {
+    const req = delivery(STORE_T);
+    Object.assign(req.body, { live_mode: true, test_user: true });
+    assertRejectedT1(await testProviderTrue({ identity, req }), "cuenta_no_coincide", 1);
+  }
+});
+
+test("T1 identity failures are safe retryable errors, including stalled response body", async () => {
+  for (const identityResult of [
+    async () => { throw new Error(`private ${STORE_T.token} ${STORE_T.secret}`); },
+    async () => ({ ok: false, status: 503, text() { throw new Error("must not consume"); } }),
+    async () => ({ ok: true, json: () => new Promise(() => {}) }),
+  ]) {
+    const result = await testProviderTrue({ identityResult });
+    assert.deepEqual({ status: result.status, body: result.body }, { status: 502, body: { error: "account_identity_unavailable" } });
+    assert.equal(result.calls.fetches.length, 1);
+    assert.equal(result.calls.attemptReads.length, 0);
+    assert.equal(result.calls.attemptUpdates.length, 0);
+    assert.equal(result.calls.rpc.length, 0);
+    assert.equal(result.receipts[0].estado, "error");
+    assert.equal(result.receipts[0].detalle, "account_identity_unavailable");
+    const publicEvidence = JSON.stringify([result.body, result.logs, result.receipts]);
+    assert.ok(!publicEvidence.includes(STORE_T.token));
+    assert.ok(!publicEvidence.includes(STORE_T.secret));
+  }
+});
+
+test("T1 wrong seller, invalid modes and invalid HMAC never reach identity or RPC", async () => {
+  for (const fields of [{ user_id: STORE_A.mpUserId }, { live_mode: "true" }, { live_mode: 1 }, { live_mode: null }, { live_mode: undefined }]) {
+    const req = delivery(STORE_T);
+    Object.assign(req.body, { live_mode: true }, fields);
+    assertRejectedT1(await testProviderTrue({ req }), "cuenta_no_coincide", 0);
+  }
+  const req = delivery(STORE_T, { secret: "wrong-fake-secret" });
+  req.body.live_mode = true;
+  const result = await testProviderTrue({ req });
+  assert.deepEqual({ status: result.status, body: result.body }, { status: 401, body: { error: "invalid_webhook_signature" } });
+  assert.equal(result.calls.fetches.length, 0);
+  assert.equal(result.calls.rpc.length, 0);
+  assert.equal(result.calls.receiptInserts.length, 0);
+});
+
+test("T1 authoritative payment must agree with notification mode and collector", async () => {
+  for (const overrides of [{ live_mode: false }, { live_mode: undefined }, { live_mode: "true" }, { collector_id: STORE_A.mpUserId }]) {
+    const result = await testProviderTrue({ payments: { [STORE_T.token]: { [STORE_T.paymentId]: approvedPayment(STORE_T, { live_mode: true, ...overrides }) } } });
+    assertRejectedT1(result, "cuenta_no_coincide", 2);
+    assert.equal(result.calls.attemptReads.length, 0);
+  }
+});
+
+test("T1 validates authoritative amount/currency/payment id and scoped order before any mutation", async () => {
+  for (const overrides of [{ transaction_amount: 33 }, { transaction_amount: "34" }, { transaction_amount: undefined }, { currency_id: "USD" }, { currency_id: undefined }, { id: "wrong-payment" }]) {
+    const result = await testProviderTrue({ payments: { [STORE_T.token]: { [STORE_T.paymentId]: approvedPayment(STORE_T, { live_mode: true, transaction_amount: 34, currency_id: "UYU", ...overrides }) } } });
+    assertRejectedT1(result, "payment_order_mismatch", 2);
+  }
+  const forged = delivery(STORE_T);
+  Object.assign(forged.body, { live_mode: true, transaction_amount: 34, currency_id: "UYU", metadata: { total: 34 } });
+  assertRejectedT1(await testProviderTrue({ req: forged, payments: { [STORE_T.token]: { [STORE_T.paymentId]: approvedPayment(STORE_T, { live_mode: true }) } } }), "payment_order_mismatch", 2);
+  for (const orders of [[], [{ id: "test-order", empresa_id: STORE_A.empresaId, total: 34 }], [{ id: "test-order", empresa_id: STORE_T.empresaId, total: null }]]) {
+    assertRejectedT1(await testProviderTrue({ orders }), "payment_order_mismatch", 2);
+  }
+  for (const attempts of [[], [{ id: STORE_T.attemptId, empresa_id: STORE_A.empresaId, mp_user_id: STORE_T.mpUserId }], [{ id: STORE_T.attemptId, empresa_id: STORE_T.empresaId, mp_user_id: STORE_A.mpUserId }]]) {
+    assertRejectedT1(await testProviderTrue({ attempts }), "intento_de_otra_tienda", 2);
+  }
+  const failure = await testProviderTrue({ orderError: { message: "read failure" } });
+  assert.deepEqual({ status: failure.status, body: failure.body }, { status: 500, body: { error: "order_lookup_failed" } });
+  assert.equal(failure.calls.rpc.length, 0);
+  assert.equal(failure.calls.attemptUpdates.length, 0);
+  assert.equal(failure.receipts[0].estado, "error");
+});
+
+test("T1 identity error receipts reprocess; terminal old absorption is untouched", async () => {
+  const failed = await testProviderTrue({ identityResult: async () => { throw new Error("offline"); } });
+  const retry = await testProviderTrue({ receipts: failed.receipts });
+  assert.deepEqual({ status: retry.status, body: retry.body }, { status: 200, body: processedBody(STORE_T) });
+  assert.equal(retry.calls.rpc.length, 1);
+  const old = { ...receiptFor(STORE_T), estado: "absorbido", detalle: "cuenta_no_coincide" };
+  const result = await testProviderTrue({ receipts: [old] });
+  assert.deepEqual({ status: result.status, body: result.body }, { status: 200, body: { ...absorbed("duplicate_delivery"), paymentId: STORE_T.paymentId } });
+  assert.equal(result.calls.fetches.length, 0);
+  assert.equal(result.calls.rpc.length, 0);
+  assert.equal(result.calls.receiptUpdates.length, 0);
+  assert.equal(old.detalle, "cuenta_no_coincide");
+});
 
 const SCENARIOS = {
   processed: () => ({ req: delivery(STORE_A) }),
@@ -1086,7 +1231,11 @@ test("W3.6 the account id may arrive as a string and a test seller matches live_
   const testSeller = await deliver({ req: delivery(STORE_T) });
   assert.deepEqual(effects(testSeller), processedEffects(STORE_T));
   const testSellerLive = await deliver({ req: delivery(STORE_T, { body: bodyFor(STORE_T, { live_mode: true }) }) });
-  assert.deepEqual(effects(testSellerLive), absorbedAfterReceipt(STORE_T, "cuenta_no_coincide"));
+  // Identity permits provider true, but the authoritative payment is false:
+  // disagreement still rejects before attempt access or mutation.
+  assert.deepEqual(effects(testSellerLive), absorbedAfterReceipt(STORE_T, "cuenta_no_coincide", {
+    fetches: [{ url: "https://api.mercadopago.com/users/me", authorization: `Bearer ${STORE_T.token}` }, fetchOf(STORE_T)],
+  }));
 });
 
 // --- W3.7 payment fetch and account checks ----------------------------------
