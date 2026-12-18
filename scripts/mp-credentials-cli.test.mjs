@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
+import vm from "node:vm";
 
 import { generateCredentialKeyPair, openCredential } from "../src/lib/mercadoPagoCredentials.ts";
 import {
@@ -12,6 +14,42 @@ import {
   runSet,
   UsageError,
 } from "./lib/mp-credentials.mjs";
+
+// Exercise the real wrapper without starting the CLI, reading keys or contacting MP.
+async function sqlWrapper(execFile, runLocalSql) {
+  const source = await readFile(new URL("./mp-credentials.mjs", import.meta.url), "utf8");
+  const wrapper = source.slice(source.indexOf("function runSupabaseSql("), source.indexOf("\nconst fs ="));
+  return vm.runInNewContext(`${wrapper}; runSupabaseSql`, { execFile, runLocalSql });
+}
+
+test("SQL wrapper: local bypasses unsupported Supabase 2.67.2 db query", async () => {
+  const calls = [];
+  const localCalls = [];
+  const runSql = await sqlWrapper((command, args, done) => {
+    calls.push([command, args]);
+    done({ code: 1 }, "", 'unknown command "query" for "supabase db"');
+  }, async (options) => {
+    localCalls.push(options);
+    return { code: 0, stdout: "1\n", stderr: "" };
+  });
+  const options = { target: "local", sqlFilePath: "/synthetic/query.sql" };
+  const result = await runSql(options);
+  assert.equal(result.code, 0, `unsupported invocation: ${JSON.stringify(calls)}`);
+  assert.equal(localCalls.length, 1);
+  assert.equal(localCalls[0].sqlFilePath, options.sqlFilePath);
+  assert.deepEqual(calls, []);
+});
+
+test("SQL wrapper: linked keeps its original executable, flags and result", async () => {
+  const calls = [];
+  const runSql = await sqlWrapper((command, args, done) => {
+    calls.push([command, Array.from(args)]);
+    done({ code: 7 }, "synthetic stdout", "synthetic stderr");
+  }, () => assert.fail("linked must not use local adapter"));
+  const result = await runSql({ target: "linked", projectRef: "synthetic-ref", sqlFilePath: "/synthetic/query.sql" });
+  assert.deepEqual(calls, [["supabase", ["db", "query", "--linked", "--project-ref", "synthetic-ref", "--output-format", "json", "-f", "/synthetic/query.sql"]]]);
+  assert.equal(JSON.stringify(result), JSON.stringify({ code: 7, stdout: "synthetic stdout", stderr: "synthetic stderr" }));
+});
 
 const EMPRESA_ID = "11111111-1111-4111-8111-111111111111";
 const ACCESS_TOKEN = "super-secret-access-token";
