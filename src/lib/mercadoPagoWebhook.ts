@@ -602,7 +602,8 @@ async function updateWebhookReceiptStatus(
       detalle,
       procesado_en: new Date().toISOString(),
     })
-    .eq("x_request_id", xRequestId);
+    .eq("x_request_id", xRequestId)
+    .eq("empresa_id", scope.empresaId);
 
   if (error) {
     console.error("[mp-webhook] receipt_status_update_failed", {
