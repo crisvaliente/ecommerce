@@ -4,6 +4,9 @@ import os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { runLocalSql } from "./lib/mp-credentials-sql.mjs";
+import { replacementCommands, parseReplacementArgs, runReplacement } from "./lib/mp-credentials-replace.mjs";
+
 import {
   exitCodeFor,
   formatKeygenOutput,
@@ -25,6 +28,7 @@ async function readStdinLines() {
 }
 
 function runSupabaseSql({ sqlFilePath, target, projectRef }) {
+  if (target === "local") return runLocalSql({ sqlFilePath });
   const args = ["db", "query", target === "local" ? "--local" : "--linked"];
   if (projectRef) args.push("--project-ref", projectRef);
   args.push("--output-format", "json", "-f", sqlFilePath);
@@ -36,6 +40,8 @@ function runSupabaseSql({ sqlFilePath, target, projectRef }) {
 }
 
 const fs = {
+  open: (p, flags) => fsPromises.open(p, flags),
+  realpath: (p) => fsPromises.realpath(p),
   stat: (p) => fsPromises.stat(p),
   readFile: (p, encoding) => fsPromises.readFile(p, encoding),
   writeFile: (p, data, options) => fsPromises.writeFile(p, data, options),
@@ -45,6 +51,15 @@ const fs = {
 };
 
 async function main() {
+  if (replacementCommands.has(process.argv[2])) {
+    const options = parseReplacementArgs(process.argv.slice(2));
+    const result = await runReplacement({
+      ...options, fs, repoRoot, uid: process.getuid(),
+      readStdinLines, fetchImpl: fetch, runSql: runSupabaseSql,
+    });
+    console.log(result);
+    return;
+  }
   const parsed = parseArgs(process.argv.slice(2));
 
   if (parsed.command === "keygen") {

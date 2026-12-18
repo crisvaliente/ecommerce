@@ -3,6 +3,7 @@
 - **Estado:** aceptada (2026-11-02)
 - **Decidido por:** el dueño del proyecto
 - **Complementa:** [0001 — Raeyz es el primer tenant](0001-raeyz-primer-tenant.md)
+- **Enmienda (2026-11-12):** dominio de la plataforma elegido (`tiendaro.com`) y excepción para hosts de prueba; ver la sección «Enmienda»
 
 ## Principio
 
@@ -42,6 +43,15 @@ Además, la identidad visible de la plataforma es la de Raeyz:
 5. **Los comercios se suman con datos, no con código.** Un comercio nuevo es: empresa, dominio en `empresa_dominio`, redirect URL en Auth, credenciales de cobro (Gate 6) y marca. El proceso queda en un comando de operador y un procedimiento escrito.
 6. **El ruteo de webhooks por comercio se diseña en el Gate 6.** Este cambio solo mueve la base del webhook al dominio de la plataforma; cómo identifica el webhook a qué comercio pertenece un pago depende del modelo de credenciales que se elija ahí.
 
+## Enmienda (2026-11-12)
+
+1. **Dominio de la plataforma:** `tiendaro.com`, registrado por el operador en su propia zona de Cloudflare, separada de la de `raeyz.com`. El panel, el login de administradores y los webhooks se publican en `app.tiendaro.com`, que es el valor de `APP_BASE_URL`. Sigue sin registrarse en `empresa_dominio`.
+2. **Hosts de prueba bajo el dominio de la plataforma.** Un host `*.tiendaro.com` puede registrarse en `empresa_dominio` para un comercio **solo como host de prueba documentado**, nunca como identidad comercial definitiva. Condiciones:
+   - no usa etiquetas reservadas (`app`, `www`, `api`, `auth`, `panel`);
+   - queda fuera de cualquier regla de Cloudflare Access del panel;
+   - se documenta en el runbook del laboratorio que lo usa y se retira cuando el comercio registra su dominio final.
+3. **Dominio comercial de cada comercio:** pertenece a ese comercio. `raeyz.com` es de Raeyz; el de FG Herramientas está por definir con su dueño. Para pruebas, esto reemplaza la lectura de `fg.<plataforma>` como opción permanente de la alternativa que sigue.
+
 ## Alternativas consideradas
 
 - **Mantener `raeyz.com` como dominio de la plataforma.** Cero trabajo hoy, pero contradice el principio: los administradores de otros comercios trabajarían en el dominio de Raeyz y el webhook de todos dependería de un comercio.
@@ -57,4 +67,4 @@ Además, la identidad visible de la plataforma es la de Raeyz:
 
 - **Gate "plataforma en dominio neutro"** (preparado en `odd/tasks/platform-domain.md`): separar el bootstrap del dominio de tienda, comando de alta de dominio, entrada al panel desde el dominio de la plataforma, identidad neutra en el panel y procedimiento de cambio.
 - **Gate 6 (Mercado Pago por comercio):** define la forma del webhook por comercio sobre el dominio de la plataforma.
-- **Nada cambia hoy en producción.** El dominio de la plataforma está pendiente de elección y compra.
+- **Nada cambia hoy en producción.** El dominio de la plataforma ya está comprado (`tiendaro.com`) pero no se usa todavía en producción.

@@ -51,6 +51,7 @@ agotó el stock, el pedido pagado queda `bloqueado`.
 - aplica rate limit (`10` requests por minuto)
 - resuelve la tienda por dominio y acepta solo el `Origin` de esa tienda
 - responde `404 pedido_no_encontrado` si el pedido es de otra tienda, sin crear intento ni preference
+- carga las credenciales de Mercado Pago de **esa tienda** (`public.empresa_mercadopago`, cifradas) antes de crear el intento: sin fila activa responde `409 pagos_no_configurados`; si la fila no se lee o no se descifra (falta `MP_CREDENTIALS_PRIVATE_KEY_V<key_version>`, ciphertext alterado) responde `503 pagos_no_disponibles`. En ambos casos no hay intento ni llamada a Mercado Pago, y no existe fallback a otra tienda ni a una variable global
 - exige sesión válida de Supabase
 - resuelve `usuario.id` interno desde `supabase_uid`
 - llama a `public.crear_intento_pago(p_usuario_id, p_pedido_id, 'mercadopago')`
@@ -69,7 +70,8 @@ La RPC puede devolver:
 Si el intento quedó bien:
 
 - lee `pedido.total` y `pedido.expira_en`
-- arma `notification_url = {APP_BASE_URL}/api/webhooks/mercadopago` (un webhook para toda la plataforma)
+- usa el token de la tienda para crear, recuperar o reconciliar la preference
+- arma `notification_url = {APP_BASE_URL}/api/webhooks/mercadopago/{webhook_key}` (una ruta por tienda)
 - arma `back_urls` hacia `{origen de la tienda}/checkout/resultado?pedido_id=...&status=...`: el `Origin` validado, o `https://{dominio de la tienda}` si no vino
 - crea la preference en `https://api.mercadopago.com/checkout/preferences`
 
@@ -130,11 +132,18 @@ Esto evita confundir “retornó success” con “pedido ya consolidado”. Bie
 
 ### 5) Mercado Pago llama al webhook
 
-`POST /api/webhooks/mercadopago` (`src/pages/api/webhooks/mercadopago/index.ts`):
+Dos rutas comparten el mismo procesamiento (`src/lib/mercadoPagoWebhook.ts`):
 
-- aplica rate limit (`120` requests por minuto)
-- exige configuración mínima del servidor
-- toma `paymentId` desde `query[data.id]`, `body.data.id` o `query.id`
+- **por tienda:** `POST /api/webhooks/mercadopago/<webhook_key>` (`src/pages/api/webhooks/mercadopago/[webhookKey].ts`). La clave del path elige la tienda; una clave con formato inválido o desconocida responde `404`.
+- **legacy:** `POST /api/webhooks/mercadopago` (`src/pages/api/webhooks/mercadopago/index.ts`), para preferences creadas antes de la ruta por tienda y sus notificaciones tardías. Actúa como una única tienda fijada explícitamente por `MP_LEGACY_WEBHOOK_EMPRESA_ID` (Raeyz), nunca como tienda por defecto: sin la variable, o sin fila de esa empresa, responde `503 legacy_store_not_configured` (`no-store`).
+
+Si la fila de la tienda no se lee (`store_lookup_failed`) o sus secretos no se descifran (`credentials_unavailable`), responde `503` con `Cache-Control: no-store` y Mercado Pago reintenta. Una tienda `inactivo` nunca consulta ni procesa pagos: una entrega de pago autenticada con el secret de la tienda se absorbe con `200` y `reason: tienda_inactiva`.
+
+Ambas rutas:
+
+- aplican rate limit (`120` requests por minuto)
+- exigen configuración mínima del servidor
+- toman `paymentId` desde `query[data.id]`, `body.data.id` o `query.id`
 - procesa solo eventos `payment`
 
 ### 6) Validación de autenticidad
@@ -143,7 +152,7 @@ Modo normal:
 
 - valida `x-signature`
 - valida `x-request-id`
-- usa `MERCADOPAGO_WEBHOOK_SECRET`
+- usa el secret de la tienda (descifrado de su fila); durante una rotación también acepta el secret anterior mientras `previous_secret_valid_until` no haya vencido
 - arma el manifest `id:{paymentId};request-id:{xRequestId};ts:{ts};`
 - compara HMAC SHA-256
 - rechaza timestamps inválidos, viejos o futuros
@@ -153,26 +162,35 @@ Modos especiales:
 - `MP_WEBHOOK_DEV_MODE=1` + header `x-dev-webhook-bypass: 1` permite bypass local controlado
 - `MP_WEBHOOK_ALLOW_LOOKUP_FALLBACK=1` solo fuera de producción permite lookup fallback si falla la firma pero hay `paymentId`
 
+Ambos modos existen únicamente en la ruta legacy y nunca con `NODE_ENV=production`; la ruta por tienda no los tiene.
+
 Si no hay firma válida ni fallback permitido, responde `401 invalid_webhook_signature`.
 
 ### 7) Registro de recepción y deduplicación
 
 Si la firma es válida:
 
-- inserta una fila en `webhook_recepcion_mp`
+- inserta una fila en `webhook_recepcion_mp` con el `empresa_id` de la tienda
 - deduplica por `x_request_id`
 - deduplica por `provider_event_id` cuando viene informado
 
-Si detecta duplicado, absorbe el evento con `200 duplicate_delivery`.
+Si el insert choca con un índice único, se lee la recepción existente (por la columna que chocó y acotada al `empresa_id` de la tienda) y se decide según su `estado`:
+
+- `procesado` o `absorbido` (finales): se absorbe con `200 duplicate_delivery` y no se toca nada
+- `recibido` o `error` (sin terminar: la entrega anterior respondió un estado reintentable o no llegó a terminar): la entrega se reprocesa por el camino normal usando la recepción existente, sin insertar otra, y esa misma recepción pasa a `procesado` o `absorbido` al terminar; la RPC es idempotente
+- lectura exitosa sin recepción visible para esa empresa (inexistente, de otra empresa o sin `empresa_id`): se absorbe con `200 duplicate_delivery` y no se reprocesa
+- fallo de lectura (error devuelto o excepción): responde `500 webhook_receipt_lookup_failed`, sin consultar el pago ni modificar la recepción o el intento; el siguiente reintento vuelve a determinar el estado
+
+Salvo el fallo de lectura de deduplicación, que conserva la recepción sin cambios porque su estado es desconocido, toda respuesta reintentable (`502`, `500`, `409`) deja la recepción en `error`; toda entrega que termina (procesada o absorbida) la deja en `procesado` o `absorbido`. Así, tras una respuesta reintentable el siguiente reintento se reprocesa; tras una respuesta final, el siguiente reintento es duplicado.
 
 ### 8) Lookup del payment real en Mercado Pago
 
 El webhook NO confía ciegamente en el payload recibido.
 
-- hace `GET https://api.mercadopago.com/v1/payments/{paymentId}`
+- hace `GET https://api.mercadopago.com/v1/payments/{paymentId}` con el token **de esa tienda**
 - usa esa respuesta como snapshot confirmado del pago
 
-Si el lookup falla, responde `502 payment_lookup_failed`.
+Cualquier fallo del lookup (`404`, `403`, 5xx, `401`, `429`, red) responde `502 payment_lookup_failed` y deja la recepción en `error`, para que Mercado Pago reintente. `404` y `403` no se absorben: un pago recién creado puede tardar en ser visible. Contrapartida deliberada: un `paymentId` de otra cuenta (que el token de la tienda no puede leer) devuelve `502` en cada reintento hasta que Mercado Pago se rinde, lo cual es preferible a perder un pago real.
 
 ### 9) Correlación interna soberana
 
@@ -182,12 +200,14 @@ Del payment resuelto toma:
 - `externalReference = payment.external_reference`
 - `mpStatus = payment.status`
 
+Antes de correlacionar se comprueba la cuenta: el `collector_id` y el `live_mode` del payment deben ser los de la tienda (`mp_user_id`, `live_mode` de su fila), y el `user_id` y el `live_mode` de la notificación también; si no, se absorbe con `reason: cuenta_no_coincide`.
+
 La correlación ocurre así:
 
 - `externalReference` debe existir
-- `externalReference` debe coincidir con un `intento_pago.id`
+- `externalReference` debe coincidir con un `intento_pago.id` **de la misma tienda** (`empresa_id`) y de la misma cuenta (`mp_user_id` de la fila); en la ruta legacy también se aceptan los intentos de la tienda fijada sin `mp_user_id` (anteriores al cambio)
 
-Si no existe `external_reference` o no correlaciona con un intento real, el webhook absorbe el caso sin consolidar.
+Si no existe `external_reference` el caso se absorbe como `payment_without_external_reference`; si no correlaciona con un intento de esa tienda, como `intento_de_otra_tienda`. En ambos casos sin consolidar.
 
 ### 10) Snapshot operativo sobre `intento_pago`
 
@@ -252,12 +272,42 @@ coleccion -> pedido -> /api/ecommerce/intento-pago
           -> init_point
           -> usuario paga en MP
 
-MP -> /api/webhooks/mercadopago
-   -> validar firma / deduplicar
-   -> GET /v1/payments/{id}
-   -> external_reference -> intento_pago.id
+MP -> /api/webhooks/mercadopago/<webhook_key>   (legacy: /api/webhooks/mercadopago)
+   -> tienda por webhook_key -> validar firma con su secret / deduplicar
+   -> GET /v1/payments/{id} con el token de la tienda
+   -> cuenta (collector_id, live_mode) -> external_reference -> intento_pago.id de la tienda
    -> actualizar snapshot intento_pago
    -> procesar_notificacion_intento_pago()
    -> consolidar_pago_pedido()
    -> pedido pagado / absorbido / error operativo
 ```
+
+## Validación PostgreSQL descartable (sin DB activa)
+
+```sh
+MP_WEBHOOK_DISPOSABLE=1 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-disposable-db.test.mjs
+# Alternativa: pnpm test:mercadopago-webhook:disposable:db
+```
+
+Requiere Docker local y la imagen **ya cacheada**
+`public.ecr.aws/supabase/postgres:15.8.1.085@sha256:af083ef64d0408c8f098ee6f5c364a59b26f36fbc0f3a334a62c5c1d57362e9b`.
+Usa contenedor único, `--network none`, `--pull never`, tmpfs, sin puertos ni
+montajes del host; elimina automáticamente solo su contenedor al detenerlo.
+Sin opt-in el runner se omite: una validación válida exige **cero skipped**.
+No ejecutar los runners DB antiguos contra Supabase activo ni activar
+`ALLOW_LOCAL_SUPABASE_MUTATIONS` para esta prueba.
+
+Reutiliza el esquema mínimo sintético de recovery, cambia fechas solo allí y
+carga migraciones reales de recepción, credenciales, aislamiento, procesamiento
+y late-proof. Nunca invoca recovery: ejercita la RPC normal y comprueba que no
+crea proofs. El procesador compartido usa firma HMAC real y proveedor mockeado;
+sus lecturas/escrituras/RPC pasan por un adaptador SQL acotado vía Docker psql.
+El rol descartable `service_role` recibe BYPASSRLS y grants mínimos de fixture;
+no constituye una auditoría de permisos ni una réplica del esquema completo.
+
+Cubre rechazo de intentos ajenos sin cambiar negocios de ambas tiendas,
+unicidad por tienda/legacy NULL, pago y stock una vez, RPC concurrente con espera
+de lock observada y fallo de lectura dedupe seguido de retry y duplicado inerte.
+**No verifica** el transporte Supabase SDK/PostgREST, apertura de credenciales,
+rutas HTTP/rate limiting, entregas HTTP concurrentes, proveedor real ni despliegue.
+Es evidencia PostgreSQL acotada, no autorización de producción ni GO global.
