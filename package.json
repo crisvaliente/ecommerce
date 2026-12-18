@@ -18,6 +18,7 @@
     "test:mercadopago-webhook": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-api.test.mjs",
     "test:mercadopago-webhook:db": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-db.test.mjs",
     "test:mercadopago-webhook:processing:db": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-processing-db.test.mjs",
+    "test:mercadopago-webhook:disposable:db": "MP_WEBHOOK_DISPOSABLE=1 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-disposable-db.test.mjs",
     "test:mercadopago-webhook-store": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-store-api.test.mjs",
     "bootstrap:instance": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/bootstrap-instance.mjs",
     "seed:optional": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/bootstrap-instance.mjs --seed",

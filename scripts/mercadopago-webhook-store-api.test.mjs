@@ -191,6 +191,7 @@ function dependencies({
   intentoUpdateError = null,
   rpcData = null,
   rpcError = null,
+  onRpc = null,
 } = {}) {
   // Without an explicit RPC answer, the database approves the attempt's own store.
   const defaultRpcData = (params) => {
@@ -354,6 +355,7 @@ function dependencies({
     async rpc(name, params) {
       calls.order.push("rpc");
       calls.rpc.push({ name, params });
+      onRpc?.();
       return { data: rpcError ? null : rpcData === null ? defaultRpcData(params) : rpcData, error: rpcError };
     },
   };
@@ -2154,7 +2156,7 @@ test("T13 an unfinished receipt reprocessed and then absorbed ends terminal, key
   }
 });
 
-test("T13 a duplicate whose receipt belongs to another store, to no store, or cannot be read is absorbed as a duplicate and never processed", async (t) => {
+test("T13 a duplicate whose receipt belongs to another store or to no store is absorbed as a duplicate and never processed", async (t) => {
   const cases = {
     "receipt of another store (same request id)": {
       receipts: [storedReceipt(STORE_B, { estado: "recibido" })],
@@ -2171,20 +2173,7 @@ test("T13 a duplicate whose receipt belongs to another store, to no store, or ca
       column: "x_request_id",
       decision: { decision: "absorb_not_found", receiptEstado: null, readError: null },
     },
-    "the read answers an error": {
-      receipts: [storedReceipt(STORE_A, { estado: "error", detalle: "rpc_failed" })],
-      receiptReadError: { message: "read boom" },
-      column: "x_request_id",
-      decision: { decision: "absorb_read_failed", receiptEstado: null, readError: "read boom" },
-      level: "error",
-    },
-    "the read throws": {
-      receipts: [storedReceipt(STORE_A, { estado: "error", detalle: "rpc_failed" })],
-      receiptReadThrows: new Error("client exploded"),
-      column: "x_request_id",
-      decision: { decision: "absorb_read_failed", receiptEstado: null, readError: "client exploded" },
-      level: "error",
-    },
+
   };
   for (const [routeName, route] of Object.entries(ROUTES)) {
     for (const [name, { column, decision, level = "log", ...options }] of Object.entries(cases)) {
@@ -2204,6 +2193,57 @@ test("T13 a duplicate whose receipt belongs to another store, to no store, or ca
         );
         assert.ok(!util.inspect(result.logs, { depth: 10 }).includes(STORE_B.empresaId), "the other store's company id is never logged");
       });
+    }
+  }
+});
+
+test("T13 failed deduplication reads remain retryable until one consolidation and an inert terminal duplicate", async (t) => {
+  for (const [routeName, route] of Object.entries(ROUTES)) {
+    for (const [collision, { requestId, column }] of Object.entries(COLLISIONS)) {
+      for (const failure of [
+        { receiptReadError: { message: "read boom" } },
+        { receiptReadThrows: new Error("client exploded") },
+      ]) {
+        for (const estado of ["recibido", "error"]) {
+          await t.test(`${routeName}: ${collision}, ${Object.keys(failure)[0]}, ${estado}`, async () => {
+            const receipts = [storedReceipt(STORE_A, { estado, requestId })];
+            const before = structuredClone(receipts);
+            // Mocked ledger, not a PostgreSQL exactly-once/concurrency proof.
+            const ledger = { order: "pendiente_pago", attempt: "iniciado", stock: 10, consolidations: 0 };
+            const initial = { ...ledger };
+            const onRpc = () => {
+              ledger.order = "pagado";
+              ledger.attempt = "aprobado";
+              ledger.stock -= 2;
+              ledger.consolidations += 1;
+            };
+            const send = (options = {}) => route.deliver({ req: route.request(), receipts, onRpc, ...options });
+            const failed = await send(failure);
+            assert.deepEqual(effects(failed), expected({
+              status: 500, body: { error: "webhook_receipt_lookup_failed" },
+              credentialReads: route.credentialReads(), ...afterDuplicate(column),
+            }));
+            assert.deepEqual(failed.calls.order, DUPLICATE_ORDER);
+            assert.deepEqual(receipts, before);
+            assert.deepEqual(ledger, initial);
+            const log = failed.logs.find((entry) => entry.args[0] === "[mp-webhook] receipt_duplicate");
+            assert.equal(log.level, "error");
+            assert.equal(log.args[1].decision, "retry_read_failed");
+
+            const retry = await send();
+            assert.deepEqual(effects(retry), routeProcessed(route, {
+              ...afterDuplicate(column), receiptUpdates: [{ estado: "procesado", detalle: OUTCOME }],
+            }));
+            assert.deepEqual(receiptTable(retry), [receiptRow(requestId, "procesado", OUTCOME)]);
+            assert.deepEqual(ledger, { order: "pagado", attempt: "aprobado", stock: 8, consolidations: 1 });
+            const terminal = await send();
+            assert.deepEqual(effects(terminal), duplicateEffects(route, column));
+            assert.deepEqual(terminal.calls.order, DUPLICATE_ORDER);
+            assert.deepEqual(receiptTable(terminal), receiptTable(retry));
+            assert.deepEqual(ledger, { order: "pagado", attempt: "aprobado", stock: 8, consolidations: 1 });
+          });
+        }
+      }
     }
   }
 });

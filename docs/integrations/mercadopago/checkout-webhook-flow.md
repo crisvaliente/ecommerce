@@ -178,9 +178,10 @@ Si el insert choca con un índice único, se lee la recepción existente (por la
 
 - `procesado` o `absorbido` (finales): se absorbe con `200 duplicate_delivery` y no se toca nada
 - `recibido` o `error` (sin terminar: la entrega anterior respondió un estado reintentable o no llegó a terminar): la entrega se reprocesa por el camino normal usando la recepción existente, sin insertar otra, y esa misma recepción pasa a `procesado` o `absorbido` al terminar; la RPC es idempotente
-- recepción de otra empresa, sin `empresa_id` o que no se puede leer: se absorbe con `200 duplicate_delivery` y no se reprocesa
+- lectura exitosa sin recepción visible para esa empresa (inexistente, de otra empresa o sin `empresa_id`): se absorbe con `200 duplicate_delivery` y no se reprocesa
+- fallo de lectura (error devuelto o excepción): responde `500 webhook_receipt_lookup_failed`, sin consultar el pago ni modificar la recepción o el intento; el siguiente reintento vuelve a determinar el estado
 
-Toda respuesta reintentable (`502`, `500`, `409`) deja la recepción en `error`; toda entrega que termina (procesada o absorbida) la deja en `procesado` o `absorbido`. Así, tras una respuesta reintentable el siguiente reintento se reprocesa; tras una respuesta final, el siguiente reintento es duplicado.
+Salvo el fallo de lectura de deduplicación, que conserva la recepción sin cambios porque su estado es desconocido, toda respuesta reintentable (`502`, `500`, `409`) deja la recepción en `error`; toda entrega que termina (procesada o absorbida) la deja en `procesado` o `absorbido`. Así, tras una respuesta reintentable el siguiente reintento se reprocesa; tras una respuesta final, el siguiente reintento es duplicado.
 
 ### 8) Lookup del payment real en Mercado Pago
 
@@ -280,3 +281,33 @@ MP -> /api/webhooks/mercadopago/<webhook_key>   (legacy: /api/webhooks/mercadopa
    -> consolidar_pago_pedido()
    -> pedido pagado / absorbido / error operativo
 ```
+
+## Validación PostgreSQL descartable (sin DB activa)
+
+```sh
+MP_WEBHOOK_DISPOSABLE=1 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --experimental-strip-types --test scripts/mercadopago-webhook-disposable-db.test.mjs
+# Alternativa: pnpm test:mercadopago-webhook:disposable:db
+```
+
+Requiere Docker local y la imagen **ya cacheada**
+`public.ecr.aws/supabase/postgres:15.8.1.085@sha256:af083ef64d0408c8f098ee6f5c364a59b26f36fbc0f3a334a62c5c1d57362e9b`.
+Usa contenedor único, `--network none`, `--pull never`, tmpfs, sin puertos ni
+montajes del host; elimina automáticamente solo su contenedor al detenerlo.
+Sin opt-in el runner se omite: una validación válida exige **cero skipped**.
+No ejecutar los runners DB antiguos contra Supabase activo ni activar
+`ALLOW_LOCAL_SUPABASE_MUTATIONS` para esta prueba.
+
+Reutiliza el esquema mínimo sintético de recovery, cambia fechas solo allí y
+carga migraciones reales de recepción, credenciales, aislamiento, procesamiento
+y late-proof. Nunca invoca recovery: ejercita la RPC normal y comprueba que no
+crea proofs. El procesador compartido usa firma HMAC real y proveedor mockeado;
+sus lecturas/escrituras/RPC pasan por un adaptador SQL acotado vía Docker psql.
+El rol descartable `service_role` recibe BYPASSRLS y grants mínimos de fixture;
+no constituye una auditoría de permisos ni una réplica del esquema completo.
+
+Cubre rechazo de intentos ajenos sin cambiar negocios de ambas tiendas,
+unicidad por tienda/legacy NULL, pago y stock una vez, RPC concurrente con espera
+de lock observada y fallo de lectura dedupe seguido de retry y duplicado inerte.
+**No verifica** el transporte Supabase SDK/PostgREST, apertura de credenciales,
+rutas HTTP/rate limiting, entregas HTTP concurrentes, proveedor real ni despliegue.
+Es evidencia PostgreSQL acotada, no autorización de producción ni GO global.
