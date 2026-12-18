@@ -134,9 +134,15 @@ Mirar:
 
 ### Prueba de idempotencia
 
-- reenviar el mismo evento o repetir entrega
+- reenviar el mismo evento o repetir entrega ya `procesado`
 - confirmar absorción por `duplicate_delivery`
 - confirmar ausencia de doble consolidación
+
+### Prueba de reintento
+
+- provocar un fallo reintentable (por ejemplo, `502 payment_lookup_failed` con un token inválido en un entorno controlado) y corregirlo
+- reenviar la misma entrega (mismo `x-request-id`)
+- confirmar que NO responde `duplicate_delivery`, que se reprocesa y que la misma fila de `webhook_recepcion_mp` pasa de `error` a `procesado` sin crear otra
 
 ## 6. Señales de salud operativa
 
@@ -150,7 +156,8 @@ Buenas señales:
 Señales de alerta:
 
 - `invalid_webhook_signature`
-- `payment_lookup_failed`
+- `payment_lookup_failed` (`502`; repetido para un mismo `paymentId` indica un pago que el token de la tienda no puede leer, y deja la recepción en `error`)
+- `webhook_recepcion_mp.estado = error` sin reintento posterior
 - `intento_de_otra_tienda`
 - `cuenta_no_coincide`
 - `credentials_unavailable` / `store_lookup_failed` (`503`)

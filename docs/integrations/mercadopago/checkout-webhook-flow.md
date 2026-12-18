@@ -174,7 +174,13 @@ Si la firma es válida:
 - deduplica por `x_request_id`
 - deduplica por `provider_event_id` cuando viene informado
 
-Si detecta duplicado, absorbe el evento con `200 duplicate_delivery`.
+Si el insert choca con un índice único, se lee la recepción existente (por la columna que chocó y acotada al `empresa_id` de la tienda) y se decide según su `estado`:
+
+- `procesado` o `absorbido` (finales): se absorbe con `200 duplicate_delivery` y no se toca nada
+- `recibido` o `error` (sin terminar: la entrega anterior respondió un estado reintentable o no llegó a terminar): la entrega se reprocesa por el camino normal usando la recepción existente, sin insertar otra, y esa misma recepción pasa a `procesado` o `absorbido` al terminar; la RPC es idempotente
+- recepción de otra empresa, sin `empresa_id` o que no se puede leer: se absorbe con `200 duplicate_delivery` y no se reprocesa
+
+Toda respuesta reintentable (`502`, `500`, `409`) deja la recepción en `error`; toda entrega que termina (procesada o absorbida) la deja en `procesado` o `absorbido`. Así, tras una respuesta reintentable el siguiente reintento se reprocesa; tras una respuesta final, el siguiente reintento es duplicado.
 
 ### 8) Lookup del payment real en Mercado Pago
 
@@ -183,7 +189,7 @@ El webhook NO confía ciegamente en el payload recibido.
 - hace `GET https://api.mercadopago.com/v1/payments/{paymentId}` con el token **de esa tienda**
 - usa esa respuesta como snapshot confirmado del pago
 
-Mercado Pago solo devuelve pagos de la cuenta del token. Si responde `404` o `403`, el pago se absorbe con `200` y `reason: payment_lookup_failed`; cualquier otro fallo (5xx, `401`, `429`, red) responde `502 payment_lookup_failed` para que reintente.
+Cualquier fallo del lookup (`404`, `403`, 5xx, `401`, `429`, red) responde `502 payment_lookup_failed` y deja la recepción en `error`, para que Mercado Pago reintente. `404` y `403` no se absorben: un pago recién creado puede tardar en ser visible. Contrapartida deliberada: un `paymentId` de otra cuenta (que el token de la tienda no puede leer) devuelve `502` en cada reintento hasta que Mercado Pago se rinde, lo cual es preferible a perder un pago real.
 
 ### 9) Correlación interna soberana
 

@@ -66,7 +66,7 @@ El webhook recibió el evento pero no pudo resolver `GET /v1/payments/{id}`.
 
 ### Detalle
 
-Si Mercado Pago responde `404` o `403` para ese `paymentId` (típicamente un pago de otra cuenta, que el token de la tienda no puede leer), el webhook lo absorbe con `200` y `reason: payment_lookup_failed`. Cualquier otro fallo (5xx, `401`, `429`, red) responde `502 payment_lookup_failed` para que Mercado Pago reintente.
+Cualquier fallo del lookup (`404`, `403`, 5xx, `401`, `429`, red) responde `502 payment_lookup_failed` y deja la recepción en `webhook_recepcion_mp` con `estado = error`, `detalle = payment_lookup_failed`, para que Mercado Pago reintente; el reintento reprocesa la entrega (ver `duplicate_delivery`). Un `404` puede ser un pago recién creado que todavía no es visible: se resuelve solo en el reintento. Si el `404`/`403` persiste en todos los reintentos del mismo `paymentId`, es un pago que el token de la tienda no puede leer (típicamente de otra cuenta): Mercado Pago deja de reintentar y la recepción queda en `error`; es una contrapartida deliberada frente a perder un pago real.
 
 ### Impacto
 
@@ -167,11 +167,13 @@ El webhook responde `200`, pero absorbido por duplicado.
 
 ### Qué significa
 
-Llegó la misma entrega otra vez y fue frenada por `x_request_id` o `provider_event_id`.
+Llegó la misma entrega otra vez, chocó con `x_request_id` o `provider_event_id`, y su recepción en `webhook_recepcion_mp` (de la misma tienda) ya está en un estado final (`procesado` o `absorbido`). También se responde así si la recepción es de otra empresa, no tiene `empresa_id` o no se pudo leer (`[mp-webhook] receipt_duplicate` con `decision: absorb_not_found` o `absorb_read_failed`).
 
 ### Resultado esperado
 
 Es saludable. Significa que la deduplicación está funcionando y evita doble procesamiento.
+
+Si la recepción existente está en `recibido` o `error`, la entrega NO es un duplicado: la anterior terminó con una respuesta reintentable (`502`, `500`, `409`) o no llegó a terminar, y el reintento se reprocesa (`decision: reprocess` en el log). Una recepción que queda en `error` sin reintento posterior significa que Mercado Pago dejó de reintentar: revisar `detalle` y reparar a mano.
 
 ---
 
@@ -207,6 +209,7 @@ En `src/pages/api/webhooks/mercadopago/[webhookKey].ts` (ruta por tienda), `src/
 - `[mp-webhook] incoming`
 - `[mp-webhook] signature`
 - `[mp-webhook] receipt_registration`
+- `[mp-webhook] receipt_duplicate` (`decision`: `reprocess`, `absorb_terminal`, `absorb_not_found` o `absorb_read_failed`)
 - `[mp-webhook] payment_lookup`
 - `[mp-webhook] correlation`
 - `[mp-webhook] snapshot_update`

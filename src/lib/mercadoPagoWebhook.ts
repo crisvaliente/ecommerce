@@ -105,7 +105,6 @@ type ApiOk =
         | "not_payment_event"
         | "missing_payment_id"
         | "duplicate_delivery"
-        | "payment_lookup_failed"
         | "payment_without_external_reference"
         | "payment_status_ignored"
         | "tienda_inactiva"
@@ -616,6 +615,53 @@ async function updateWebhookReceiptStatus(
   }
 }
 
+// A receipt that is still waiting for its delivery to be finished: the
+// response that left it so asked Mercado Pago to retry. 'procesado' and
+// 'absorbido' are final; a delivery that collides with one is a true duplicate.
+const UNFINISHED_RECEIPT_STATES: readonly string[] = ["recibido", "error"];
+
+type DuplicateReceiptLookup = {
+  receipt: { xRequestId: string; estado: string } | null;
+  readError: string | null;
+};
+
+// Reads the receipt a duplicate collided with, by the column that collided and
+// scoped to the store: a receipt of another company, one recorded before
+// empresa_id existed, or one that cannot be read all look like "not found".
+async function readDuplicateReceipt(
+  supabase: SupabaseClient,
+  column: "x_request_id" | "provider_event_id",
+  value: string,
+  empresaId: string
+): Promise<DuplicateReceiptLookup> {
+  try {
+    const { data, error } = await supabase
+      .from("webhook_recepcion_mp")
+      .select("x_request_id, estado")
+      .eq(column, value)
+      .eq("empresa_id", empresaId)
+      .maybeSingle();
+
+    if (error) return { receipt: null, readError: error.message };
+    if (!data) return { receipt: null, readError: null };
+
+    const row = data as { x_request_id: string; estado: string };
+    return { receipt: { xRequestId: row.x_request_id, estado: row.estado }, readError: null };
+  } catch (err) {
+    return { receipt: null, readError: err instanceof Error ? err.message : "unknown_error" };
+  }
+}
+
+function duplicateDecision(
+  existing: DuplicateReceiptLookup
+): "reprocess" | "absorb_terminal" | "absorb_not_found" | "absorb_read_failed" {
+  if (existing.receipt) {
+    return UNFINISHED_RECEIPT_STATES.includes(existing.receipt.estado) ? "reprocess" : "absorb_terminal";
+  }
+
+  return existing.readError !== null ? "absorb_read_failed" : "absorb_not_found";
+}
+
 function accountMatchesNotification(store: MercadoPagoStoreContext, body: MpWebhookBody): boolean {
   return (
     body.user_id != null &&
@@ -825,9 +871,13 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
 
   const supabase = createSupabaseClient();
 
+  // The receipt this delivery finishes. It is the delivery's own, unless the
+  // insert collided with an unfinished receipt recorded under another request id.
+  let receiptRequestId = signatureResult.xRequestId;
+
   // Absorbs a delivery and records why on its receipt.
-  async function absorbWithReason(reason: "cuenta_no_coincide" | "intento_de_otra_tienda" | "payment_lookup_failed") {
-    await updateWebhookReceiptStatus(supabase, signatureResult.xRequestId, "absorbido", reason, scope);
+  async function absorbWithReason(reason: "cuenta_no_coincide" | "intento_de_otra_tienda") {
+    await updateWebhookReceiptStatus(supabase, receiptRequestId, "absorbido", reason, scope);
 
     console.log("[mp-webhook] absorbed", {
       traceId,
@@ -873,12 +923,41 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
       }
 
       if (registration.duplicate) {
-        return res.status(200).json({
-          ok: true,
-          absorbed: true,
-          reason: "duplicate_delivery",
+        const duplicateColumn =
+          registration.reason === "duplicate_provider_event_id" ? "provider_event_id" : "x_request_id";
+        const existing = await readDuplicateReceipt(
+          supabase,
+          duplicateColumn,
+          duplicateColumn === "provider_event_id" ? String(body.id) : signatureResult.xRequestId,
+          store.empresaId
+        );
+        const decision = duplicateDecision(existing);
+
+        const duplicateLog = decision === "absorb_read_failed" ? console.error : console.log;
+        duplicateLog("[mp-webhook] receipt_duplicate", {
+          traceId,
+          ...scope,
           paymentId,
+          reason: registration.reason,
+          decision,
+          receiptEstado: existing.receipt?.estado ?? null,
+          readError: existing.readError,
         });
+
+        if (decision !== "reprocess") {
+          return res.status(200).json({
+            ok: true,
+            absorbed: true,
+            reason: "duplicate_delivery",
+            paymentId,
+          });
+        }
+
+        // The delivery lost the insert to an unfinished receipt: finish that
+        // receipt instead of recording a second one. If the winner is still
+        // processing, both finish it; the RPC locks the attempt and is
+        // idempotent.
+        receiptRequestId = existing.receipt.xRequestId;
       }
     }
 
@@ -908,12 +987,10 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
           externalReference: mpPayment.external_reference ?? null,
         });
       } catch (err) {
-        // A store's token can only read its own account's payments: Mercado
-        // Pago answers "not found" for anyone else's payment id.
-        if (err instanceof MpPaymentLookupError && (err.status === 404 || err.status === 403)) {
-          return await absorbWithReason("payment_lookup_failed");
-        }
-
+        // Every lookup failure is retryable, "not found" and "forbidden"
+        // included: a just-created payment can be invisible for a moment, and
+        // a payment id of another account keeps failing until Mercado Pago
+        // gives up, which is safer than losing a real payment.
         // The upstream error body is never echoed or logged.
         const detail = err instanceof MpPaymentLookupError
           ? `MercadoPago GET /v1/payments/${paymentId} failed: ${err.status}`
@@ -931,7 +1008,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
 
         await updateWebhookReceiptStatus(
           supabase,
-          signatureResult.xRequestId,
+          receiptRequestId,
           "error",
           "payment_lookup_failed",
           scope
@@ -984,7 +1061,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     if (!externalReference) {
       await updateWebhookReceiptStatus(
         supabase,
-        signatureResult.xRequestId,
+        receiptRequestId,
         "absorbido",
         "payment_without_external_reference",
         scope
@@ -1026,7 +1103,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     if (existingIntentErr) {
       await updateWebhookReceiptStatus(
         supabase,
-        signatureResult.xRequestId,
+        receiptRequestId,
         "error",
         "db_read_failed",
         scope
@@ -1067,7 +1144,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     if (updateErr) {
       await updateWebhookReceiptStatus(
         supabase,
-        signatureResult.xRequestId,
+        receiptRequestId,
         "error",
         "db_update_failed",
         scope
@@ -1082,7 +1159,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     if (!internalTargetStatus) {
       await updateWebhookReceiptStatus(
         supabase,
-        signatureResult.xRequestId,
+        receiptRequestId,
         "absorbido",
         "payment_status_ignored",
         scope
@@ -1126,7 +1203,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     if (rpcErr) {
       await updateWebhookReceiptStatus(
         supabase,
-        signatureResult.xRequestId,
+        receiptRequestId,
         "error",
         "rpc_failed",
         scope
@@ -1141,7 +1218,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     if (!rpcRow) {
       await updateWebhookReceiptStatus(
         supabase,
-        signatureResult.xRequestId,
+        receiptRequestId,
         "error",
         "rpc_without_result",
         scope
@@ -1163,7 +1240,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
     if (!isRpcSemanticSuccess(rpcRow)) {
       await updateWebhookReceiptStatus(
         supabase,
-        signatureResult.xRequestId,
+        receiptRequestId,
         "error",
         `rpc_semantic_failure:${rpcRow.codigo_resultado}`,
         scope
@@ -1213,7 +1290,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
 
     await updateWebhookReceiptStatus(
       supabase,
-      signatureResult.xRequestId,
+      receiptRequestId,
       "procesado",
       rpcRow.codigo_resultado,
       scope
@@ -1241,7 +1318,7 @@ export async function processMercadoPagoWebhook(params: ProcessParams) {
 
     await updateWebhookReceiptStatus(
       supabase,
-      signatureResult.xRequestId,
+      receiptRequestId,
       "error",
       "webhook_processing_failed",
       scope
