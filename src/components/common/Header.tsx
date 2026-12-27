@@ -10,6 +10,31 @@ import { useAuth } from '../../context/AuthContext';
 import Image from 'next/image';
 import { instanceConfig } from '../../config/instance';
 
+const SEARCH_RESULTS_PATH = '/busqueda';
+
+// Rutas del storefront que todavía no existen como páginas: se ocultan hasta
+// que estén disponibles. Para reactivar una entrada alcanza con quitarla de acá.
+export const HIDDEN_STOREFRONT_HREFS = new Set<string>([
+  SEARCH_RESULTS_PATH,
+  '/mis-ordenes',
+  '/mi-billetera',
+  '/rastrear-pedido',
+  '/sorteo-mensual',
+  '/devoluciones',
+]);
+
+export const isStorefrontHrefEnabled = (href: string): boolean =>
+  !HIDDEN_STOREFRONT_HREFS.has(href);
+
+const USER_MENU_LINKS = [
+  { href: '/mis-ordenes', label: 'Mis órdenes' },
+  { href: '/mi-cuenta', label: 'Mi cuenta' },
+  { href: '/mi-billetera', label: 'Mi Billetera' },
+  { href: '/rastrear-pedido', label: 'Rastrear pedido' },
+  { href: '/sorteo-mensual', label: 'Sorteo mensual' },
+  { href: '/devoluciones', label: 'Devoluciones' },
+].filter((link) => isStorefrontHrefEnabled(link.href));
+
 const Header: React.FC = () => {
   const router = useRouter();
   const { itemCount } = useCart();
@@ -18,6 +43,7 @@ const Header: React.FC = () => {
   const userMenuRef = useRef<HTMLDivElement>(null);
 
   const { sessionUser, dbUser, signOut } = useAuth();
+  const searchEnabled = isStorefrontHrefEnabled(SEARCH_RESULTS_PATH);
 
   const handleLogout = async () => {
     await signOut();
@@ -25,8 +51,8 @@ const Header: React.FC = () => {
   };
 
   const handleSearch = (query: string) => {
-    if (query.trim()) {
-      router.push(`/busqueda?q=${encodeURIComponent(query)}`);
+    if (searchEnabled && query.trim()) {
+      router.push(`${SEARCH_RESULTS_PATH}?q=${encodeURIComponent(query)}`);
     }
   };
 
@@ -52,7 +78,7 @@ const Header: React.FC = () => {
     };
   }, []);
   return (
-    <header className="bg-background text-foreground p-4 font-raleway">
+    <header className="bg-background text-text p-4 font-raleway">
       <div className="container mx-auto flex flex-wrap items-center justify-between">
 
         {/* Logo */}
@@ -70,7 +96,7 @@ const Header: React.FC = () => {
 
         {/* Botón hamburguesa (mobile) */}
         <button
-          className="block md:hidden text-white focus:outline-none"
+          className="block md:hidden text-text focus:outline-none"
           onClick={toggleMenu}
           aria-label="Toggle menu"
         >
@@ -124,9 +150,11 @@ const Header: React.FC = () => {
                 <li>
                   <NavLink href="/coleccion">Catálogo</NavLink>
                 </li>
-                <li>
-                  <NavLink href="/mis-ordenes">Mis Órdenes</NavLink>
-                </li>
+                {isStorefrontHrefEnabled('/mis-ordenes') && (
+                  <li>
+                    <NavLink href="/mis-ordenes">Mis Órdenes</NavLink>
+                  </li>
+                )}
                 <li>
                   <NavLink href="/mi-cuenta">Mi Cuenta</NavLink>
                 </li>
@@ -137,13 +165,15 @@ const Header: React.FC = () => {
 
         {/* Search + User + Cart */}
         <div className="flex items-center gap-4 flex-shrink-0 mt-4 md:mt-0 w-full md:w-auto">
-          <SearchBar onSearch={handleSearch} placeholder="Buscar..." />
+          {searchEnabled && (
+            <SearchBar onSearch={handleSearch} placeholder="Buscar..." />
+          )}
 
           {sessionUser ? (
             <div className="relative" ref={userMenuRef}>
               <button
                 onClick={toggleUserMenu}
-                className="flex items-center space-x-2 text-white hover:underline focus:outline-none"
+                className="flex items-center space-x-2 text-text hover:underline focus:outline-none"
                 aria-haspopup="true"
                 aria-expanded={userMenuOpen}
               >
@@ -163,42 +193,15 @@ const Header: React.FC = () => {
 
               {userMenuOpen && (
                 <div className="absolute right-0 mt-2 w-48 bg-white rounded-md shadow-lg z-50 text-gray-800">
-                  <Link
-                    href="/mis-ordenes"
-                    className="block px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                  >
-                    Mis órdenes
-                  </Link>
-                  <Link
-                    href="/mi-cuenta"
-                    className="block px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                  >
-                    Mi cuenta
-                  </Link>
-                  <Link
-                    href="/mi-billetera"
-                    className="block px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                  >
-                    Mi Billetera
-                  </Link>
-                  <Link
-                    href="/rastrear-pedido"
-                    className="block px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                  >
-                    Rastrear pedido
-                  </Link>
-                  <Link
-                    href="/sorteo-mensual"
-                    className="block px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                  >
-                    Sorteo mensual
-                  </Link>
-                  <Link
-                    href="/devoluciones"
-                    className="block px-4 py-2 hover:bg-gray-100 cursor-pointer"
-                  >
-                    Devoluciones
-                  </Link>
+                  {USER_MENU_LINKS.map((link) => (
+                    <Link
+                      key={link.href}
+                      href={link.href}
+                      className="block px-4 py-2 hover:bg-gray-100 cursor-pointer"
+                    >
+                      {link.label}
+                    </Link>
+                  ))}
                   <button
                     onClick={handleLogout}
                     className="w-full text-left px-4 py-2 hover:bg-gray-100 cursor-pointer"
