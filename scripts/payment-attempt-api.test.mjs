@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import test from "node:test";
 
 import { generateCredentialKeyPair, sealCredential } from "../src/lib/mercadoPagoCredentials.ts";
+import { resolveWebhookBaseUrl } from "../src/lib/webhookBaseUrl.ts";
 
 const require = createRequire(import.meta.url);
 const Module = require("node:module");
@@ -210,6 +211,7 @@ function dependencies({
       "../../../lib/supabaseServer": { supabaseServer },
       "../../../lib/storeRequest": require(STORE_REQUEST_FILE),
       "../../../lib/storePaymentCredentials": require(STORE_PAYMENT_CREDENTIALS_FILE),
+      "../../../lib/webhookBaseUrl": { resolveWebhookBaseUrl },
       "../../../lib/apiSecurity": {
         ...require(API_SECURITY_FILE),
         checkRateLimit: () => ({ ok: true, limit: 10, remaining: 9, retryAfterSeconds: 60 }),
@@ -256,6 +258,8 @@ async function withHandler(mocks, { deleteEnvKeys = [], env = {} } = {}, run) {
     MP_CREDENTIALS_PRIVATE_KEY_V1: CREDENTIAL_KEY_PAIR.privateKeyPem,
   });
   delete process.env.MERCADOPAGO_ACCESS_TOKEN;
+  delete process.env.MP_WEBHOOK_BASE_URL;
+  delete process.env.MP_WEBHOOK_ALLOWED_HOSTS;
   Object.assign(process.env, env);
   for (const key of deleteEnvKeys) delete process.env[key];
   Module._load = function (id, parent, isMain) {
@@ -583,4 +587,105 @@ test("W4: the webhook key never reaches a response or a log line", async (t) => 
       for (const key of keys) assert.ok(!observable.includes(key), "the webhook key is not observable");
     });
   }
+});
+
+test("W4: when MP_WEBHOOK_BASE_URL is absent the notification URL is unchanged", async () => {
+  for (const store of [STORE_A, STORE_B]) {
+    const origin = `https://${store.hostname}`;
+    const result = await startPayment({
+      requestOptions: { host: store.hostname, headers: { origin } },
+      orderStore: store,
+    });
+    assert.deepEqual({ status: result.status, body: result.body }, { status: 201, body: CREATED_BODY });
+    assert.deepEqual(result.calls.preferences, [{
+      accessToken: store.token,
+      notificationUrl: notificationUrlOf(store),
+      backUrls: resultUrls(origin),
+    }]);
+  }
+});
+
+test("W4: MP_WEBHOOK_BASE_URL moves only the notification URL when allowlisted", async (t) => {
+  const newBase = "https://hooks.tiendaro.com";
+  for (const [label, allowedHosts] of [
+    ["single allowlist", "hooks.tiendaro.com"],
+    ["multi-entry allowlist", "other.example, HOOKS.TIENDARO.COM , third.example"],
+  ]) {
+    await t.test(label, async () => {
+      for (const store of [STORE_A, STORE_B]) {
+        const origin = `https://${store.hostname}`;
+        const result = await startPayment({
+          requestOptions: { host: store.hostname, headers: { origin } },
+          orderStore: store,
+          env: {
+            MP_WEBHOOK_BASE_URL: "https://HOOKS.TIENDARO.COM:443/",
+            MP_WEBHOOK_ALLOWED_HOSTS: allowedHosts,
+          },
+        });
+        assert.deepEqual({ status: result.status, body: result.body }, { status: 201, body: CREATED_BODY });
+        assert.deepEqual(result.calls.preferences, [{
+          accessToken: store.token,
+          notificationUrl: notificationUrlOf(store, newBase),
+          backUrls: resultUrls(origin),
+        }]);
+      }
+
+      const untrusted = await startPayment({
+        requestOptions: { host: STORE_A.hostname, headers: { origin: "https://ferreteria.example" } },
+        orderStore: STORE_A,
+        env: {
+          MP_WEBHOOK_BASE_URL: "https://HOOKS.TIENDARO.COM:443/",
+          MP_WEBHOOK_ALLOWED_HOSTS: allowedHosts,
+        },
+      });
+      assert.deepEqual({ status: untrusted.status, body: untrusted.body }, { status: 403, body: { error: "untrusted_origin" } });
+      assert.deepEqual(untrusted.calls.rpc, []);
+      assert.deepEqual(untrusted.calls.preferences, []);
+    });
+  }
+});
+
+test("W4: invalid MP_WEBHOOK_BASE_URL or allowlist fails closed before RPC and preferences", async (t) => {
+  const validHost = "hooks.tiendaro.com";
+  const cases = [
+    ["empty base", { MP_WEBHOOK_BASE_URL: "", MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["whitespace base", { MP_WEBHOOK_BASE_URL: "   ", MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["http scheme", { MP_WEBHOOK_BASE_URL: `http://${validHost}`, MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["ipv4 base allowlisted", { MP_WEBHOOK_BASE_URL: "https://127.0.0.1", MP_WEBHOOK_ALLOWED_HOSTS: "127.0.0.1" }],
+    ["localhost base allowlisted", { MP_WEBHOOK_BASE_URL: "https://localhost", MP_WEBHOOK_ALLOWED_HOSTS: "localhost" }],
+    ["ipv6 base allowlisted", { MP_WEBHOOK_BASE_URL: "https://[::1]", MP_WEBHOOK_ALLOWED_HOSTS: "[::1]" }],
+    ["path", { MP_WEBHOOK_BASE_URL: `https://${validHost}/api`, MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["query", { MP_WEBHOOK_BASE_URL: `https://${validHost}/?x=1`, MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["hash", { MP_WEBHOOK_BASE_URL: `https://${validHost}/#x`, MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["credentials", { MP_WEBHOOK_BASE_URL: `https://user:pass@${validHost}`, MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["explicit non-443 port", { MP_WEBHOOK_BASE_URL: `https://${validHost}:8443`, MP_WEBHOOK_ALLOWED_HOSTS: validHost }],
+    ["missing allowlist", { MP_WEBHOOK_BASE_URL: `https://${validHost}` }],
+    ["host not allowlisted", { MP_WEBHOOK_BASE_URL: `https://${validHost}`, MP_WEBHOOK_ALLOWED_HOSTS: "raeyz.com" }],
+    ["suffix mismatch", { MP_WEBHOOK_BASE_URL: "https://webhooks.tiendaro.com", MP_WEBHOOK_ALLOWED_HOSTS: "tiendaro.com" }],
+    ["wildcard allowlist", { MP_WEBHOOK_BASE_URL: `https://${validHost}`, MP_WEBHOOK_ALLOWED_HOSTS: "*.tiendaro.com" }],
+    ["invalid allowlist entry mixed with valid", { MP_WEBHOOK_BASE_URL: `https://${validHost}`, MP_WEBHOOK_ALLOWED_HOSTS: `${validHost},*.tiendaro.com` }],
+    ["empty allowlist item mixed with valid", { MP_WEBHOOK_BASE_URL: `https://${validHost}`, MP_WEBHOOK_ALLOWED_HOSTS: `${validHost},` }],
+  ];
+
+  for (const [name, env] of cases) {
+    await t.test(name, async () => {
+      const result = await startPayment({ env });
+      assert.deepEqual({ status: result.status, body: result.body }, { status: 500, body: { error: "server_misconfigured" } });
+      assert.deepEqual(result.calls.rpc, []);
+      assert.deepEqual(result.calls.preferences, []);
+    });
+  }
+});
+
+test("W4: APP_BASE_URL is still required when MP_WEBHOOK_BASE_URL is set", async () => {
+  const result = await startPayment({
+    env: {
+      MP_WEBHOOK_BASE_URL: "https://hooks.tiendaro.com",
+      MP_WEBHOOK_ALLOWED_HOSTS: "hooks.tiendaro.com",
+    },
+    deleteEnvKeys: ["APP_BASE_URL"],
+  });
+  assert.deepEqual({ status: result.status, body: result.body }, { status: 500, body: { error: "server_misconfigured" } });
+  assert.deepEqual(result.calls.rpc, []);
+  assert.deepEqual(result.calls.preferences, []);
 });

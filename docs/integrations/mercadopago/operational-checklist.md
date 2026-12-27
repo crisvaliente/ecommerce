@@ -12,6 +12,13 @@ Variables necesarias en `src/pages/api/ecommerce/intento-pago.ts`:
 - `APP_BASE_URL`
 - `MP_CREDENTIALS_PRIVATE_KEY_V<key_version>` (solo en Vercel Production; descifra el token de la tienda)
 
+Par opcional para la base pública de `notification_url` en `intento-pago`:
+
+- `MP_WEBHOOK_BASE_URL`: origen `https://` estricto (sin credenciales, puerto distinto de 443, path, query ni hash; sin IPs ni `localhost`/`*.localhost`)
+- `MP_WEBHOOK_ALLOWED_HOSTS`: hostnames desnudos separados por comas; el host de la base debe coincidir exactamente (sin wildcards ni sufijos) y cualquier entrada inválida invalida toda la lista
+
+Si `MP_WEBHOOK_BASE_URL` no está definido, se usa `APP_BASE_URL` normalizado sin cambios y la allowlist se ignora. Si está definido vacío, con espacios o inválido (o falta/es inválida la allowlist), responde `500 server_misconfigured` antes de crear intento o preference. Solo afecta `notification_url` de preferences nuevas; las rutas por tienda/legacy y la validación de firmas no cambian.
+
 El token de Mercado Pago ya no es una variable global: sale de la fila de la tienda en `public.empresa_mercadopago`. Una tienda sin fila activa responde `409 pagos_no_configurados`; si la fila no se puede leer o descifrar, `503 pagos_no_disponibles`.
 
 ### Webhook
@@ -42,7 +49,8 @@ El secret y el token de cada tienda salen de su fila en `public.empresa_mercadop
 
 Antes de probar, verificar:
 
-- `APP_BASE_URL` apunta al host público correcto
+- `APP_BASE_URL` apunta al host público correcto (y sigue siendo obligatorio)
+- si se usa el par opcional, `MP_WEBHOOK_BASE_URL` es un origen `https://` estricto con host exacto en `MP_WEBHOOK_ALLOWED_HOSTS`; si no, la base de `notification_url` es `APP_BASE_URL` normalizado
 - la `notification_url` generada termina en `/api/webhooks/mercadopago/<webhook_key>` (la de la tienda que cobra)
 - la tienda tiene fila `activo` en `public.empresa_mercadopago` (`pnpm mp:credentials set`; imprime una sola vez el `Webhook path`)
 - la aplicación de Mercado Pago de cada tienda tiene configurada la URL de su `webhook_key` y el mismo secret que se cargó con `set`

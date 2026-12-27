@@ -71,7 +71,8 @@ Si el intento quedó bien:
 
 - lee `pedido.total` y `pedido.expira_en`
 - usa el token de la tienda para crear, recuperar o reconciliar la preference
-- arma `notification_url = {APP_BASE_URL}/api/webhooks/mercadopago/{webhook_key}` (una ruta por tienda)
+- arma `notification_url = {base pública}/api/webhooks/mercadopago/{webhook_key}` (una ruta por tienda): por defecto `{APP_BASE_URL}` normalizado sin cambios; si se define el par opcional `MP_WEBHOOK_BASE_URL` + `MP_WEBHOOK_ALLOWED_HOSTS`, la base debe ser un origen `https://` estricto (sin credenciales, puerto distinto de 443, path, query ni hash; sin IPs ni `localhost`/`*.localhost`) cuyo hostname coincida exactamente con una entrada de la allowlist (hostnames desnudos separados por comas, sin wildcards ni sufijos; cualquier entrada inválida invalida toda la lista). Un valor vacío, con espacios o inválido (o allowlist ausente/inválida) falla cerrado con `500 server_misconfigured` antes de crear intento o preference
+- el override solo afecta `notification_url` de preferences nuevas; las rutas por tienda/legacy y la validación de firmas no cambian
 - arma `back_urls` hacia `{origen de la tienda}/checkout/resultado?pedido_id=...&status=...`: el `Origin` validado, o `https://{dominio de la tienda}` si no vino
 - crea la preference en `https://api.mercadopago.com/checkout/preferences`
 

@@ -298,3 +298,25 @@ Cada tienda cobra con sus propias credenciales, cifradas en `public.empresa_merc
 - que la fila de la tienda exista y esté `activo`
 - que la clave privada de su `key_version` esté en Vercel Production (nunca en previews ni desarrollo: allí fallar cerrado es lo esperado)
 - que `MP_LEGACY_WEBHOOK_EMPRESA_ID` esté definido en Production
+
+---
+
+## 13. `500 server_misconfigured` por base pública de webhook
+
+### Síntoma
+
+`POST /api/ecommerce/intento-pago` devuelve `500 { "error": "server_misconfigured" }` antes de crear intento o preference.
+
+### Qué significa
+
+- `APP_BASE_URL` sigue siendo obligatorio siempre.
+- La base pública de `notification_url` es opcional: par `MP_WEBHOOK_BASE_URL` + `MP_WEBHOOK_ALLOWED_HOSTS`.
+- Si `MP_WEBHOOK_BASE_URL` no está definido, se usa `APP_BASE_URL` normalizado sin cambios y la allowlist se ignora.
+- Si está definido, debe ser un origen `https://` estricto (sin credenciales, puerto distinto de 443, path, query ni hash; sin IPs ni `localhost`/`*.localhost`) y su hostname debe coincidir exactamente con una entrada de `MP_WEBHOOK_ALLOWED_HOSTS` (hostnames desnudos separados por comas, sin wildcards ni coincidencia por sufijo; cualquier entrada inválida o vacía invalida toda la allowlist).
+- Un valor vacío, con espacios o inválido (o una allowlist ausente/inválida) falla cerrado con `500 server_misconfigured`.
+
+### Revisar
+
+- presencia de `APP_BASE_URL`
+- si se usa el override, completar el par `MP_WEBHOOK_BASE_URL` y `MP_WEBHOOK_ALLOWED_HOSTS` con el host exacto
+- el override afecta solo `notification_url` de preferences nuevas; las rutas por tienda/legacy y la validación de firmas no cambian
