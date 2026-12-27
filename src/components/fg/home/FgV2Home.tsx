@@ -54,22 +54,42 @@ const ON_PRIMARY_STYLE = {
 export type FgProductCardProps = {
   empresaId: string;
   producto: ProductoStorefront;
+  selectedVarianteId?: string | null;
+  onSelectVariante?: (varianteId: string) => void;
 };
 
 // Commercial card faithful to the prototype: real name, real price and a "+"
 // wired to the existing cart. No favorite/heart control (there is no favorites
 // engine) and no invented brand line (the catalog has no brand field).
-export const FgProductCard: React.FC<FgProductCardProps> = ({ empresaId, producto }) => {
+export const FgProductCard: React.FC<FgProductCardProps> = ({
+  empresaId,
+  producto,
+  selectedVarianteId = null,
+  onSelectVariante,
+}) => {
   const cart = useCart();
   const disponible = producto.stock_efectivo > 0 && producto.precio > 0;
   const imageSrc = producto.imagen_url ?? NEUTRAL_IMAGE_PLACEHOLDER;
+  const usaVariantes = producto.usa_variantes === true;
+  // Same selection rule as /coleccion: a variant product is only added with a
+  // real active variant from its catalog list; products without variants keep
+  // the direct add with varianteId null.
+  const varianteSeleccionada = usaVariantes
+    ? producto.variantes.find(
+        (variante) => variante.variante_id === selectedVarianteId,
+      ) ?? null
+    : null;
+  const puedeAgregar =
+    disponible && Boolean(empresaId) && (!usaVariantes || varianteSeleccionada !== null);
 
   const handleAdd = () => {
-    if (!disponible || !empresaId) return;
+    if (!puedeAgregar || !empresaId) return;
     cart.addItem(empresaId, {
       productoId: producto.producto_id,
-      varianteId: null,
-      name: producto.nombre,
+      varianteId: varianteSeleccionada?.variante_id ?? null,
+      name: varianteSeleccionada
+        ? `${producto.nombre} - Talle ${varianteSeleccionada.talle}`
+        : producto.nombre,
       price: producto.precio,
       image: imageSrc,
     });
@@ -88,13 +108,48 @@ export const FgProductCard: React.FC<FgProductCardProps> = ({ empresaId, product
           type="button"
           className={styles.plus}
           onClick={handleAdd}
-          disabled={!disponible || !empresaId}
-          aria-label={`Agregar ${producto.nombre} al carrito`}
+          disabled={!puedeAgregar}
+          aria-label={
+            usaVariantes && !varianteSeleccionada
+              ? `Elegir talle de ${producto.nombre}`
+              : `Agregar ${producto.nombre} al carrito`
+          }
           style={ON_PRIMARY_STYLE}
         >
           <CartIcon />
         </button>
       </div>
+      {usaVariantes && (
+        <div style={{ marginTop: 10 }}>
+          <label
+            htmlFor={`fg-variante-${producto.producto_id}`}
+            style={{ display: "block", marginBottom: 6, fontSize: 13, fontWeight: 600 }}
+          >
+            Talle
+          </label>
+          <select
+            id={`fg-variante-${producto.producto_id}`}
+            className={styles.sort}
+            style={{ width: "100%", maxWidth: "none" }}
+            value={varianteSeleccionada?.variante_id ?? ""}
+            onChange={(event) => onSelectVariante?.(event.target.value)}
+            disabled={producto.stock_efectivo <= 0}
+            aria-label={`Talle de ${producto.nombre}`}
+          >
+            <option value="">Elegi un talle</option>
+            {producto.variantes.map((variante) => (
+              <option key={variante.variante_id} value={variante.variante_id}>
+                {variante.talle}
+              </option>
+            ))}
+          </select>
+          {producto.variantes.length === 0 && (
+            <p style={{ margin: "6px 0 0", fontSize: 12, color: "#666666" }}>
+              No hay variantes activas disponibles ahora.
+            </p>
+          )}
+        </div>
+      )}
     </article>
   );
 };
@@ -108,6 +163,9 @@ const FgV2Home: React.FC<FgV2HomeProps> = ({
   const brand = useBrand();
   const scopeEmpresaId = typeof empresaId === "string" ? empresaId : "";
   const [sortMode, setSortMode] = useState<FeaturedSortMode>("featured");
+  const [selectedVarianteByProducto, setSelectedVarianteByProducto] = useState<
+    Record<string, string>
+  >({});
 
   const safeBlocks = sanitizeStorefrontHome(home).blocks;
   const heroBlock = safeBlocks.find((block): block is HeroBlock => block.kind === "hero");
@@ -217,6 +275,15 @@ const FgV2Home: React.FC<FgV2HomeProps> = ({
                   key={producto.producto_id}
                   empresaId={scopeEmpresaId}
                   producto={producto}
+                  selectedVarianteId={
+                    selectedVarianteByProducto[producto.producto_id] ?? null
+                  }
+                  onSelectVariante={(varianteId) => {
+                    setSelectedVarianteByProducto((previous) => ({
+                      ...previous,
+                      [producto.producto_id]: varianteId,
+                    }));
+                  }}
                 />
               ))}
             </div>

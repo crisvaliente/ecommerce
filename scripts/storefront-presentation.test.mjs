@@ -24,7 +24,7 @@ const EXPECTED_FG_PRESENTATION = {
     location: "Santos Errandonea 220, local 4",
   },
   nav: [
-    { label: "Categorías", href: "/#categorias" },
+    { label: "Categorías", href: "/#categorias", requiresCategories: true },
     { label: "Todos los productos", href: "/coleccion" },
     { label: "Nosotros", href: "/nosotros" },
     { label: "Contacto", href: "/contacto" },
@@ -381,6 +381,8 @@ function assertFgPresentation(presentation) {
   assert.equal(presentation.topBar.delivery, "Entrega a domicilio y retiro en local");
   assert.equal(presentation.topBar.location, "Santos Errandonea 220, local 4");
   assert.equal(presentation.nav.length, 5);
+  const categoriasEntry = presentation.nav.find((entry) => entry.label === "Categorías");
+  assert.equal(categoriasEntry.requiresCategories, true);
   for (const entry of presentation.nav) {
     assert.ok(isInternalHref(entry.href), `href must be internal: ${entry.href}`);
   }
@@ -605,8 +607,8 @@ test("P5: client navigation keeps the SSR FG presentation; hydration and reload 
     assert.ok(ssrMarkup.includes('data-delivery="Entrega a domicilio y retiro en local"'));
     assert.ok(ssrMarkup.includes('data-location="Santos Errandonea 220, local 4"'));
     assert.ok(
-      ssrMarkup.includes("Categorías=&gt;/#categorias") ||
-        ssrMarkup.includes("Categorías=>/#categorias"),
+      !ssrMarkup.includes("Categorías"),
+      "pages without the hasCategories flag hide the Categorías nav entry",
     );
     assert.ok(ssrMarkup.includes("Todos los productos=&gt;/coleccion"));
     assert.ok(ssrMarkup.includes("<title>FG Herramientas</title>"));
@@ -772,5 +774,80 @@ test("P6: concurrent SSR for Raeyz and FG never mixes presentations", async () =
     assert.ok(fgMarkup.includes("Santos Errandonea 220, local 4"));
     assert.ok(fgMarkup.includes("<title>FG Herramientas</title>"));
     assert.ok(!fgMarkup.toLowerCase().includes("raeyz"));
+  });
+});
+
+test("P7: Categorías nav entry only renders when the current page reports real categories", async () => {
+  const fakeServer = createFakeSupabaseServer();
+  const hookHarness = createHookHarness();
+
+  await withLoader({ supabaseServer: fakeServer, hookHarness }, async () => {
+    const { applyPresentationFeatures, FG_V2_PRESENTATION } = require(FILES.presentation);
+    const { usePresentation } = require(FILES.presentationContext);
+    const MyApp = require(FILES.app).default;
+    const Page = createProbePage(usePresentation);
+
+    assert.equal(applyPresentationFeatures(null, { hasCategories: true }), null);
+
+    const withoutFlag = applyPresentationFeatures(FG_V2_PRESENTATION, {});
+    assert.deepEqual(
+      withoutFlag.nav.map((entry) => entry.label),
+      ["Todos los productos", "Nosotros", "Contacto", "Mi cuenta"],
+    );
+    assert.ok(!withoutFlag.nav.some((entry) => entry.href === "/#categorias"));
+
+    const withFalse = applyPresentationFeatures(FG_V2_PRESENTATION, { hasCategories: false });
+    assert.ok(!withFalse.nav.some((entry) => entry.href === "/#categorias"));
+
+    const withCategories = applyPresentationFeatures(FG_V2_PRESENTATION, { hasCategories: true });
+    assert.equal(withCategories, FG_V2_PRESENTATION);
+    assert.ok(withCategories.nav.some((entry) => entry.href === "/#categorias"));
+    assert.equal(FG_V2_PRESENTATION.nav.length, 5, "the raw manifest is never mutated");
+
+    const ssrProps = await MyApp.getInitialProps(serverContext("fg.localhost"));
+
+    const renderWithPageProps = (pageProps) =>
+      renderToStaticMarkup(
+        hookHarness.renderInstance(MyApp, {
+          Component: Page,
+          pageProps,
+          brand: ssrProps.brand,
+          presentation: ssrProps.presentation,
+        }),
+      );
+
+    const pageWithoutFlag = renderWithPageProps({ preserved: true });
+    assert.ok(!pageWithoutFlag.includes("Categorías"));
+    assert.ok(pageWithoutFlag.includes("Todos los productos=&gt;/coleccion"));
+
+    const pageWithFlag = renderWithPageProps({ preserved: true, hasCategories: true });
+    assert.ok(
+      pageWithFlag.includes("Categorías=&gt;/#categorias") ||
+        pageWithFlag.includes("Categorías=>/#categorias"),
+    );
+    assert.ok(
+      pageWithFlag.includes("Todos los productos=&gt;/coleccion") ||
+        pageWithFlag.includes("Todos los productos=>/coleccion"),
+    );
+
+    const pageWithFalseFlag = renderWithPageProps({ hasCategories: false });
+    assert.ok(!pageWithFalseFlag.includes("Categorías"));
+
+    // Client transition omits the page flag (hides Categorías), then a page
+    // reporting real categories restores it because the raw presentation persists.
+    const clientProps = await MyApp.getInitialProps(clientContext("/nosotros"));
+    const navigationMarkup = renderToStaticMarkup(
+      hookHarness.renderInstance(MyApp, {
+        Component: Page,
+        pageProps: clientProps.pageProps,
+        brand: clientProps.brand,
+        presentation: clientProps.presentation,
+      }),
+    );
+    assert.ok(navigationMarkup.includes("Todos los productos=&gt;/coleccion"));
+    assert.ok(!navigationMarkup.includes("Categorías"));
+
+    const backToHomeMarkup = renderWithPageProps({ hasCategories: true });
+    assert.ok(backToHomeMarkup.includes("Categorías"));
   });
 });

@@ -292,6 +292,24 @@ function fgCategories() {
   ];
 }
 
+function fgVariantProduct() {
+  return {
+    producto_id: "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    nombre: "Taladro a batería FG",
+    descripcion: "Con dos baterías",
+    precio: 220,
+    stock_efectivo: 4,
+    usa_variantes: true,
+    variantes: [
+      { variante_id: "var-m", talle: "M", stock: 2 },
+      { variante_id: "var-l", talle: "L", stock: 2 },
+    ],
+    imagen_url: null,
+    estado: "published",
+    empresa_id: FG_ID,
+  };
+}
+
 test("FG home renders the manifest hero, real categories and featured products only", async () => {
   await withLoader({}, () => {
     const brandModule = require(FILES.brand);
@@ -693,6 +711,7 @@ test("SSR / resolves tenant from host, isolates fixtures by company and 404s unk
       fgResult.props.categorias.map((categoria) => categoria.nombre),
       ["Herramientas eléctricas"],
     );
+    assert.equal(fgResult.props.hasCategories, true);
     assert.ok(!JSON.stringify(fgResult.props).includes("Producto Raeyz"));
     assert.ok(!JSON.stringify(fgResult.props).includes("Categoría Ajena Raeyz"));
 
@@ -740,6 +759,38 @@ test("SSR / resolves tenant from host, isolates fixtures by company and 404s unk
 
     const unknown = await getServerSideProps(contextFor("unknown.test"));
     assert.deepEqual(unknown, { notFound: true });
+  });
+});
+
+test("SSR / reports hasCategories false when the company has no real categories", async () => {
+  const server = createFakeSupabaseServer({
+    hosts: new Map([["fg.test", FG_ID]]),
+    brandRows: new Map(),
+    rows: {
+      producto: [],
+      producto_stock_resumen: [],
+      producto_variante: [],
+      imagen_producto: [],
+      categoria: [
+        {
+          id: "d9999999-9999-4999-8999-999999999999",
+          nombre: "Categoría Ajena",
+          empresa_id: RAEYZ_ID,
+        },
+      ],
+    },
+  });
+
+  await withLoader({ supabaseServer: server }, async () => {
+    const { getServerSideProps } = require(FILES.index);
+    const result = await getServerSideProps({
+      req: { headers: { host: "fg.test" }, rawHeaders: ["Host", "fg.test"] },
+      res: { statusCode: 200, setHeader() {} },
+      query: {},
+    });
+    assert.ok(result.props);
+    assert.equal(result.props.hasCategories, false);
+    assert.deepEqual(result.props.categorias, []);
   });
 });
 
@@ -899,6 +950,20 @@ test("FG V2 featured sort orders by real price without mutating the selected lis
       "input list must stay unchanged",
     );
     assert.notEqual(sortFeaturedProducts(selected, "featured"), selected);
+
+    const tieA = { ...manguera, producto_id: "tie-a", nombre: "Empate A", precio: 40 };
+    const tieB = { ...taladro, producto_id: "tie-b", nombre: "Empate B", precio: 40 };
+    assert.deepEqual(
+      sortFeaturedProducts([tieB, tieA], "price-asc").map((producto) => producto.nombre),
+      ["Empate B", "Empate A"],
+      "ties preserve the original selection order",
+    );
+    assert.deepEqual(
+      sortFeaturedProducts([tieA, tieB], "price-desc").map((producto) => producto.nombre),
+      ["Empate A", "Empate B"],
+      "ties preserve the original selection order descending",
+    );
+    assert.deepEqual(sortFeaturedProducts([], "price-asc"), []);
   });
 });
 
@@ -935,6 +1000,109 @@ test("FG V2 product card '+' calls CartContext.addItem with real data and skips 
     assert.equal(outButton.props.disabled, true);
     outButton.props.onClick();
     assert.equal(calls.length, 1, "out-of-stock products are never added");
+  });
+});
+
+test("FG V2 product card requires a real active variant before adding variant products", async () => {
+  const calls = [];
+  const cart = {
+    addItem(empresaId, item) {
+      calls.push({ empresaId, item });
+    },
+  };
+
+  await withLoader({ cart }, () => {
+    const { FgProductCard } = require(FILES.fgV2Home);
+    const variant = fgVariantProduct();
+
+    // No variant selected: the variant product cannot be added with a null id.
+    const unselected = FgProductCard({ empresaId: FG_ID, producto: variant });
+    const unselectedButton = findReactElement(unselected, (node) => node.type === "button");
+    assert.ok(unselectedButton, "add button exists for variant products");
+    assert.equal(unselectedButton.props.disabled, true);
+    assert.equal(
+      unselectedButton.props["aria-label"],
+      `Elegir talle de ${variant.nombre}`,
+    );
+    unselectedButton.props.onClick();
+    assert.equal(calls.length, 0, "variant products never add with varianteId null");
+
+    const unselectedMarkup = renderTree(unselected);
+    assert.ok(unselectedMarkup.includes("Talle"));
+    assert.ok(unselectedMarkup.includes("Elegi un talle"));
+    assert.ok(unselectedMarkup.includes(">M</option>"));
+    assert.ok(unselectedMarkup.includes(">L</option>"));
+    assert.match(unselectedMarkup, /disabled=""/);
+
+    // Real variant selected through the existing selector callback.
+    const selections = [];
+    const selected = FgProductCard({
+      empresaId: FG_ID,
+      producto: variant,
+      selectedVarianteId: "var-l",
+      onSelectVariante: (varianteId) => selections.push(varianteId),
+    });
+    const selectedButton = findReactElement(selected, (node) => node.type === "button");
+    assert.equal(selectedButton.props.disabled, false);
+    assert.equal(
+      selectedButton.props["aria-label"],
+      `Agregar ${variant.nombre} al carrito`,
+    );
+    selectedButton.props.onClick();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].empresaId, FG_ID);
+    assert.equal(calls[0].item.productoId, variant.producto_id);
+    assert.equal(calls[0].item.varianteId, "var-l");
+    assert.equal(calls[0].item.name, `${variant.nombre} - Talle L`);
+    assert.equal(calls[0].item.price, 220);
+
+    const selectedMarkup = renderTree(selected);
+    const selectTag = selectedMarkup.match(/<select[^>]*>/);
+    assert.ok(selectTag && selectTag[0].includes("Talle de Taladro a batería FG"));
+    const selectedSelect = findReactElement(selected, (node) => node.type === "select");
+    selectedSelect.props.onChange({ target: { value: "var-m" } });
+    assert.deepEqual(selections, ["var-m"]);
+
+    // A variant id that is not in the product's active list is rejected.
+    const invalid = FgProductCard({
+      empresaId: FG_ID,
+      producto: variant,
+      selectedVarianteId: "missing-variant",
+    });
+    const invalidButton = findReactElement(invalid, (node) => node.type === "button");
+    assert.equal(invalidButton.props.disabled, true);
+    invalidButton.props.onClick();
+    assert.equal(calls.length, 1);
+  });
+});
+
+test("FG V2 home renders the talle selector for variant products and keeps plain direct add", async () => {
+  await withLoader({}, () => {
+    const brandModule = require(FILES.brand);
+    const { FG_V2_PRESENTATION } = require(FILES.presentation);
+    const HomePage = require(FILES.index).default;
+    const [taladro] = fgProducts();
+    const variant = fgVariantProduct();
+
+    const markup = renderWithPresentation(
+      fgBrand(brandModule),
+      HomePage,
+      {
+        empresaId: FG_ID,
+        productos: [taladro, variant],
+        categorias: fgCategories(),
+        brand: fgBrand(brandModule),
+        error: null,
+      },
+      FG_V2_PRESENTATION,
+    );
+
+    assert.ok(markup.includes(`aria-label="Talle de ${variant.nombre}"`));
+    assert.ok(markup.includes("Elegi un talle"));
+    assert.ok(markup.includes(">M</option>"));
+    assert.ok(markup.includes(">L</option>"));
+    assert.ok(markup.includes(`aria-label="Elegir talle de ${variant.nombre}"`));
+    assert.ok(markup.includes(`aria-label="Agregar ${taladro.nombre} al carrito"`));
   });
 });
 

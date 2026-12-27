@@ -16,6 +16,7 @@ const FILES = {
   fgCss: new URL("../src/components/fg/header/FgV2Header.module.css", import.meta.url).pathname,
   loginMenu: new URL("../src/components/common/LoginMenu.tsx", import.meta.url).pathname,
   presentationContext: new URL("../src/lib/presentationContext.tsx", import.meta.url).pathname,
+  presentation: new URL("../src/lib/storefrontPresentation.ts", import.meta.url).pathname,
   brandContext: new URL("../src/lib/brandContext.tsx", import.meta.url).pathname,
   brand: new URL("../src/lib/storeBrand.ts", import.meta.url).pathname,
   catalog: new URL("../src/lib/storefrontCatalog.ts", import.meta.url).pathname,
@@ -31,7 +32,7 @@ const FG_PRESENTATION = {
     location: "Santos Errandonea 220, local 4",
   },
   nav: [
-    { label: "Categorías", href: "/#categorias" },
+    { label: "Categorías", href: "/#categorias", requiresCategories: true },
     { label: "Todos los productos", href: "/coleccion" },
     { label: "Nosotros", href: "/nosotros" },
     { label: "Contacto", href: "/contacto" },
@@ -414,6 +415,37 @@ test("coleccion SSR reads query.q, filters the company catalog and renders a res
     );
     assert.ok(noResultsMarkup.includes("Resultados para"));
     assert.ok(noResultsMarkup.includes("Sin resultados"));
+
+    const accented = await getServerSideProps(contextFor({ q: "  LATEX   ACRILICA " }));
+    assert.ok(accented.props);
+    assert.deepEqual(
+      accented.props.productos.map((p) => p.producto_id),
+      ["p3"],
+    );
+
+    const multiWord = await getServerSideProps(contextFor({ q: "sierra circular 185" }));
+    assert.ok(multiWord.props);
+    assert.deepEqual(
+      multiWord.props.productos.map((p) => p.producto_id),
+      ["p2"],
+    );
+
+    const repeatedQuery = await getServerSideProps(
+      contextFor({ q: ["sierra circular", "taladro"] }),
+    );
+    assert.ok(repeatedQuery.props);
+    assert.deepEqual(
+      repeatedQuery.props.productos.map((p) => p.producto_id),
+      ["p2"],
+    );
+
+    const blankQuery = await getServerSideProps(contextFor({ q: "   " }));
+    assert.ok(blankQuery.props);
+    assert.deepEqual(
+      blankQuery.props.productos.map((p) => p.producto_id),
+      ["p1", "p2", "p3"],
+    );
+    assert.equal(blankQuery.props.searchTerm, undefined);
   });
 });
 
@@ -502,6 +534,50 @@ test("FG V2 header keeps logged-in account menu/sign-out and mobile menu only va
   assert.match(mobileBlock[0], /aria-label="Menú móvil"/);
 });
 
+test("FG V2 header hides Categorías in desktop and mobile menus unless categories are reported", () => {
+  const renderApplied = (hasCategories, openMenus) =>
+    withLoader({ openMenus }, () => {
+      const { renderToStaticMarkup } = require("react-dom/server");
+      const { applyPresentationFeatures, FG_V2_PRESENTATION } = require(FILES.presentation);
+      const { PresentationProvider } = require(FILES.presentationContext);
+      const { BrandProvider } = require(FILES.brandContext);
+      const brandModule = require(FILES.brand);
+      const Header = require(FILES.header).default;
+      const presentation = applyPresentationFeatures(FG_V2_PRESENTATION, { hasCategories });
+      return renderToStaticMarkup(
+        React.createElement(
+          BrandProvider,
+          { brand: brandModule.FG_BRAND_SEED },
+          React.createElement(
+            PresentationProvider,
+            { presentation },
+            React.createElement(Header),
+          ),
+        ),
+      );
+    });
+
+  const hidden = renderApplied(undefined, true);
+  assert.ok(!hidden.includes("Categorías"));
+  assert.ok(!hidden.includes("/#categorias"));
+  assert.ok(hidden.includes("Todos los productos"));
+  const hiddenMobile = hidden.match(
+    /<div[^>]*data-fg-mobile-menu="true"[^>]*>[\s\S]*?<\/div>/,
+  );
+  assert.ok(hiddenMobile, "mobile menu renders without categories");
+  assert.ok(!hrefs(hiddenMobile[0]).includes("/#categorias"));
+  assert.ok(hrefs(hiddenMobile[0]).includes("/coleccion"));
+
+  const shown = renderApplied(true, true);
+  assert.ok(shown.includes("Categorías"));
+  assert.ok(hrefs(shown).includes("/#categorias"));
+  const shownMobile = shown.match(
+    /<div[^>]*data-fg-mobile-menu="true"[^>]*>[\s\S]*?<\/div>/,
+  );
+  assert.ok(shownMobile, "mobile menu renders with categories");
+  assert.ok(hrefs(shownMobile[0]).includes("/#categorias"));
+});
+
 test("without FG presentation (Raeyz/neutral) Header keeps the current markup untouched", () => {
   const raeyz = renderHeader({ presentation: null, brand: "raeyz" });
   const neutral = renderHeader({ presentation: null, brand: null });
@@ -540,7 +616,7 @@ test("without FG presentation (Raeyz/neutral) Header keeps the current markup un
 });
 
 test("filterStorefrontProducts normalizes accents, requires every token and keeps empty searches unchanged", () => {
-  const { filterStorefrontProducts } = loadCatalogModule();
+  const { filterStorefrontProducts, normalizeStorefrontSearchTerm } = loadCatalogModule();
   const products = [
     {
       producto_id: "a",
@@ -589,6 +665,23 @@ test("filterStorefrontProducts normalizes accents, requires every token and keep
   assert.deepEqual(filterStorefrontProducts(products, "taladro husqvarna"), []);
   assert.deepEqual(filterStorefrontProducts(products, "motosierra"), []);
   assert.equal(products.length, 3, "input array is never mutated");
+
+  assert.equal(normalizeStorefrontSearchTerm("  ÁÉÍÓÚ Ü Ñ  "), "aeiou u n");
+  assert.equal(normalizeStorefrontSearchTerm(null), "");
+  assert.equal(normalizeStorefrontSearchTerm(undefined), "");
+  assert.deepEqual(
+    filterStorefrontProducts(products, "  LÁTEX   ACRÍLICA ").map((p) => p.producto_id),
+    ["c"],
+  );
+  assert.deepEqual(
+    filterStorefrontProducts(products, "ACRILICA latex").map((p) => p.producto_id),
+    ["c"],
+  );
+  assert.deepEqual(
+    filterStorefrontProducts(products, "taladro INALAMBRICO 20 V").map((p) => p.producto_id),
+    ["a"],
+  );
+  assert.deepEqual(filterStorefrontProducts(products, "ÑANDÚ"), []);
 
   // Scope isolation: the helper filters only the array it receives (the
   // products already scoped to one company); another company's products never leak.

@@ -20,6 +20,7 @@ type PageProps = {
   empresaId: string | null;
   productos: ProductoStorefront[];
   categorias: CategoriaStorefront[];
+  hasCategories: boolean;
   brand: BrandConfig;
   error: string | null;
 };
@@ -47,11 +48,14 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (context)
     error: string | null;
   };
 
+  const categorias = resolvedProps.categorias ?? [];
+
   return {
     props: {
       empresaId: resolvedProps.empresaId,
       productos: resolvedProps.productos ?? [],
-      categorias: resolvedProps.categorias ?? [],
+      categorias,
+      hasCategories: categorias.length > 0,
       brand: resolvedProps.brand,
       error: resolvedProps.error,
     },

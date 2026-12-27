@@ -12,10 +12,16 @@ import {
 // no migrations: the registry is a frozen code manifest keyed by the exact
 // empresa_id, never by host or company name.
 
+export type StorefrontNavEntry = {
+  label: string;
+  href: string;
+  requiresCategories?: boolean;
+};
+
 export type StorefrontPresentation = {
   variant: "fg-v2";
   topBar: { delivery: string; location: string };
-  nav: readonly { label: string; href: string }[];
+  nav: readonly StorefrontNavEntry[];
 };
 
 // FG V2 presentation. Copy and location come from the delivered JUMP prototype.
@@ -29,7 +35,11 @@ export const FG_V2_PRESENTATION: StorefrontPresentation = Object.freeze({
     location: "Santos Errandonea 220, local 4",
   }),
   nav: Object.freeze([
-    Object.freeze({ label: "Categorías", href: "/#categorias" }),
+    Object.freeze({
+      label: "Categorías",
+      href: "/#categorias",
+      requiresCategories: true,
+    }),
     Object.freeze({ label: "Todos los productos", href: "/coleccion" }),
     Object.freeze({ label: "Nosotros", href: "/nosotros" }),
     Object.freeze({ label: "Contacto", href: "/contacto" }),
@@ -43,6 +53,28 @@ export const STOREFRONT_PRESENTATIONS: Readonly<Record<string, StorefrontPresent
   Object.freeze({
     [FG_EMPRESA_ID]: FG_V2_PRESENTATION,
   });
+
+export type PresentationFeatures = {
+  hasCategories?: boolean;
+};
+
+// Applies page-known features to the presentation before rendering. Entries
+// marked `requiresCategories` are dropped unless the current page reported
+// real categories (only the home SSR reads them), so no nav link points to a
+// hidden section. Nothing is mutated: the raw manifest stays reusable across
+// client transitions and the same input returns the same presentation.
+export function applyPresentationFeatures(
+  presentation: StorefrontPresentation | null,
+  features: PresentationFeatures = {},
+): StorefrontPresentation | null {
+  if (!presentation) return null;
+  const hasCategories = features.hasCategories === true;
+  const nav = presentation.nav.filter(
+    (entry) => !entry.requiresCategories || hasCategories,
+  );
+  if (nav.length === presentation.nav.length) return presentation;
+  return { ...presentation, nav };
+}
 
 export function resolveStorefrontPresentation(empresaId: string): StorefrontPresentation | null {
   if (typeof empresaId !== "string") return null;

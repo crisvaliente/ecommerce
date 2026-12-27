@@ -12,7 +12,11 @@ import PanelRouteGate from "../components/layout/PanelRouteGate";
 import { BrandProvider } from "../lib/brandContext";
 import { PresentationProvider } from "../lib/presentationContext";
 import { resolveRequestBrand } from "../lib/brandRequest";
-import { resolveRequestPresentation, type StorefrontPresentation } from "../lib/storefrontPresentation";
+import {
+  applyPresentationFeatures,
+  resolveRequestPresentation,
+  type StorefrontPresentation,
+} from "../lib/storefrontPresentation";
 import { brandFaviconHref, renderBrandVarsCss } from "../lib/brandUi";
 import { loadStoreBrand, type BrandConfig } from "../lib/storeBrand";
 import { createStoreDomainLookup } from "../lib/storeRequest";
@@ -89,6 +93,12 @@ function MyApp({ Component, pageProps, brand, presentation }: MyAppProps) {
     StorefrontPresentation | undefined
   >(incomingPresentation);
   const resolvedPresentation = resolveAppPresentation(incomingPresentation, persistedPresentation);
+  // Page-driven presentation features are applied per render (never persisted),
+  // so the raw presentation survives client transitions and the Categorías nav
+  // entry only shows on the page that reported real categories.
+  const pagePresentation = applyPresentationFeatures(resolvedPresentation, {
+    hasCategories: pageProps?.hasCategories === true,
+  });
   const favicon = brandFaviconHref(resolvedBrand);
 
   useEffect(() => {
@@ -105,7 +115,7 @@ function MyApp({ Component, pageProps, brand, presentation }: MyAppProps) {
 
   return (
     <BrandProvider brand={resolvedBrand}>
-      <PresentationProvider presentation={resolvedPresentation}>
+      <PresentationProvider presentation={pagePresentation}>
         <Head>
           <title>{resolvedBrand.name}</title>
           {resolvedBrand.description && (
