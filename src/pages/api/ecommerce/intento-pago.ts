@@ -14,6 +14,7 @@ import {
 } from "../../../lib/storeRequest";
 import { supabaseServer } from "../../../lib/supabaseServer";
 import { loadStoreMercadoPagoCredentials } from "../../../lib/storePaymentCredentials";
+import { resolveWebhookBaseUrl } from "../../../lib/webhookBaseUrl";
 import {
   assertPreferenceMatchesPersisted,
   createMercadoPagoPreference,
@@ -188,11 +189,18 @@ export default async function handler(
   }
   const storeUrl = storeOriginUrl(originValidation, store.hostname);
 
+  const webhookBaseUrl = resolveWebhookBaseUrl({
+    APP_BASE_URL,
+    MP_WEBHOOK_BASE_URL: process.env.MP_WEBHOOK_BASE_URL,
+    MP_WEBHOOK_ALLOWED_HOSTS: process.env.MP_WEBHOOK_ALLOWED_HOSTS,
+  });
+
   if (
     !SUPABASE_URL ||
     !ANON_KEY ||
     !SERVICE_ROLE ||
-    !APP_BASE_URL
+    !APP_BASE_URL ||
+    !webhookBaseUrl
   ) {
     return res.status(500).json({ error: "server_misconfigured" });
   }
@@ -335,7 +343,7 @@ export default async function handler(
 
   // Mercado Pago notifies the store's own webhook route; the buyer returns to
   // the store they bought from.
-  const notificationUrl = `${normalizeBaseUrl(APP_BASE_URL)}/api/webhooks/mercadopago/${credentials.webhookKey}`;
+  const notificationUrl = `${webhookBaseUrl}/api/webhooks/mercadopago/${credentials.webhookKey}`;
   const backUrls = {
     success: buildCheckoutResultUrl({
       baseUrl: storeUrl,
