@@ -30,6 +30,7 @@ const EXPECTED_FG_PRESENTATION = {
     { label: "Contacto", href: "/contacto" },
     { label: "Mi cuenta", href: "/mi-cuenta" },
   ],
+  features: { checkoutEnabled: false },
 };
 
 const RAEYZ_ROW = {
@@ -422,6 +423,7 @@ test("P1: registry resolves the exact FG presentation by UUID only", async () =>
     // Registry and nested data are frozen (no runtime mutation of the contract).
     assert.ok(Object.isFrozen(presentation.STOREFRONT_PRESENTATIONS));
     assert.ok(Object.isFrozen(presentation.FG_V2_PRESENTATION));
+    assert.ok(Object.isFrozen(fg.features));
     assert.ok(Object.isFrozen(fg.topBar));
     assert.ok(Object.isFrozen(fg.nav));
     for (const entry of fg.nav) assert.ok(Object.isFrozen(entry));
