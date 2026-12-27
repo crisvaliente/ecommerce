@@ -2,6 +2,7 @@
 import React from "react";
 import type { GetServerSideProps, InferGetServerSidePropsType } from "next";
 import HomeLayout from "../components/ui/HomeLayout";
+import FgV2Home from "../components/fg/home/FgV2Home";
 import { supabaseServer } from "../lib/supabaseServer";
 import { createStoreDomainLookup } from "../lib/storeRequest";
 import { loadStoreBrand, type BrandConfig } from "../lib/storeBrand";
@@ -13,6 +14,7 @@ import {
   type ProductoStorefront,
 } from "../lib/storefrontCatalog";
 import { resolveStorefrontHome } from "../lib/storefrontHome";
+import { usePresentation } from "../lib/presentationContext";
 
 type PageProps = {
   empresaId: string | null;
@@ -62,6 +64,18 @@ const Home: React.FC<InferGetServerSidePropsType<typeof getServerSideProps>> = (
   categorias,
 }) => {
   const home = resolveStorefrontHome(empresaId);
+  const presentation = usePresentation();
+
+  if (presentation?.variant === "fg-v2") {
+    return (
+      <FgV2Home
+        home={home}
+        empresaId={empresaId}
+        productos={productos}
+        categorias={categorias}
+      />
+    );
+  }
 
   return (
     <HomeLayout

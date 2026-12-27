@@ -16,6 +16,7 @@ export const STOREFRONT_HOMES: ReadonlyMap<string, StorefrontHome> = new Map<str
         {
           kind: "hero",
           title: "Herramientas para tu taller y tu obra",
+          accent: "tu taller y tu obra",
           subtitle: FG_DESCRIPTION,
           ctaLabel: "Ver catálogo",
           ctaHref: "/coleccion",

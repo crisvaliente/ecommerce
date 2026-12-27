@@ -4,6 +4,7 @@ import { STOREFRONT_HOMES } from "../storefront/homes.ts";
 export type HeroBlock = {
   kind: "hero";
   title?: string;
+  accent?: string;
   subtitle?: string;
   ctaLabel?: string;
   ctaHref?: string;
@@ -70,10 +71,12 @@ function sanitizeBlock(block: HomeBlock): HomeBlock | null {
     case "hero": {
       const next: HeroBlock = { kind: "hero" };
       const title = normalizeText(block.title);
+      const accent = normalizeText(block.accent);
       const subtitle = normalizeText(block.subtitle);
       const ctaLabel = normalizeText(block.ctaLabel);
       const image = normalizeText(block.image);
       if (title !== undefined) next.title = title;
+      if (accent !== undefined) next.accent = accent;
       if (subtitle !== undefined) next.subtitle = subtitle;
       if (ctaLabel !== undefined) next.ctaLabel = ctaLabel;
       if (isInternalHref(block.ctaHref)) next.ctaHref = block.ctaHref;
@@ -147,6 +150,43 @@ export function isFeaturedProductAvailable(product: ProductoStorefront): boolean
   const estado = productoValue(product, "estado");
   if (estado !== undefined && estado !== "published") return false;
   return productStock(product) > 0;
+}
+
+export type HeroTitleParts = {
+  lead: string;
+  accent: string;
+  tail: string;
+};
+
+// Splits a hero title around an optional accent phrase so the presentation can
+// wrap only that real segment in <em>. When the phrase is absent or empty the
+// whole title stays plain (never a fabricated accent).
+export function splitHeroTitle(title: string, accent: string | undefined): HeroTitleParts {
+  const safeTitle = typeof title === "string" ? title : "";
+  const phrase = typeof accent === "string" ? accent : "";
+  if (!phrase) return { lead: safeTitle, accent: "", tail: "" };
+  const index = safeTitle.indexOf(phrase);
+  if (index < 0) return { lead: safeTitle, accent: "", tail: "" };
+  return {
+    lead: safeTitle.slice(0, index),
+    accent: phrase,
+    tail: safeTitle.slice(index + phrase.length),
+  };
+}
+
+export type FeaturedSortMode = "featured" | "price-asc" | "price-desc";
+
+// Client-side ordering of already-selected featured products by real price.
+// Never mutates the input; "featured" preserves the server/selection order.
+export function sortFeaturedProducts(
+  productos: readonly ProductoStorefront[],
+  mode: FeaturedSortMode,
+): ProductoStorefront[] {
+  if (!Array.isArray(productos)) return [];
+  const copy = [...productos];
+  if (mode === "price-asc") copy.sort((a, b) => a.precio - b.precio);
+  else if (mode === "price-desc") copy.sort((a, b) => b.precio - a.precio);
+  return copy;
 }
 
 export function selectFeaturedProducts(

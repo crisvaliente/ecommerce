@@ -26,6 +26,9 @@ const FILES = {
   storefrontCatalog: new URL("../src/lib/storefrontCatalog.ts", import.meta.url).pathname,
   brand: new URL("../src/lib/storeBrand.ts", import.meta.url).pathname,
   brandContext: new URL("../src/lib/brandContext.tsx", import.meta.url).pathname,
+  presentation: new URL("../src/lib/storefrontPresentation.ts", import.meta.url).pathname,
+  presentationContext: new URL("../src/lib/presentationContext.tsx", import.meta.url).pathname,
+  fgV2Home: new URL("../src/components/fg/home/FgV2Home.tsx", import.meta.url).pathname,
 };
 
 function loadTsSource(module, filename) {
@@ -86,6 +89,13 @@ function withLoader(options, load) {
     }
     if (id.includes("react-icons")) {
       return new Proxy({}, { get: () => () => null });
+    }
+    if (id.includes("ui/CartContext")) {
+      const cart = options?.cart ?? { addItem() {}, itemCount: 0 };
+      const useCart = () => cart;
+      const CartProvider = ({ children }) =>
+        React.createElement(React.Fragment, null, children);
+      return { useCart, CartProvider };
     }
     if (id.endsWith(".css")) return {};
     return originalLoad.call(this, id, parent, isMain);
@@ -182,6 +192,34 @@ function renderWithBrand(brandModule, brand, Component, props) {
       React.createElement(Component, props),
     ),
   );
+}
+
+function renderWithPresentation(brand, Component, props, presentation) {
+  const { BrandProvider } = require(FILES.brandContext);
+  const { PresentationProvider } = require(FILES.presentationContext);
+  return renderTree(
+    React.createElement(
+      BrandProvider,
+      { brand },
+      React.createElement(
+        PresentationProvider,
+        { presentation },
+        React.createElement(Component, props),
+      ),
+    ),
+  );
+}
+
+function findReactElement(node, predicate) {
+  if (!node || typeof node !== "object") return null;
+  if (predicate(node)) return node;
+  const children = node.props ? node.props.children : undefined;
+  if (children === undefined || children === null) return null;
+  for (const child of Array.isArray(children) ? children : [children]) {
+    const found = findReactElement(child, predicate);
+    if (found) return found;
+  }
+  return null;
 }
 
 function fgBrand(brandModule) {
@@ -702,5 +740,270 @@ test("SSR / resolves tenant from host, isolates fixtures by company and 404s unk
 
     const unknown = await getServerSideProps(contextFor("unknown.test"));
     assert.deepEqual(unknown, { notFound: true });
+  });
+});
+
+test("FG V2 presentation renders the faithful hero, real categories/products and omits fake prototype data", async () => {
+  await withLoader({}, () => {
+    const brandModule = require(FILES.brand);
+    const { FG_V2_PRESENTATION } = require(FILES.presentation);
+    const HomePage = require(FILES.index).default;
+
+    const markup = renderWithPresentation(
+      fgBrand(brandModule),
+      HomePage,
+      {
+        empresaId: FG_ID,
+        productos: [
+          ...fgProducts(),
+          {
+            producto_id: "99999999-9999-4999-8999-999999999999",
+            nombre: "Producto Ajeno Raeyz",
+            descripcion: null,
+            precio: 99,
+            stock_efectivo: 9,
+            usa_variantes: false,
+            variantes: [],
+            imagen_url: null,
+            estado: "published",
+            empresa_id: RAEYZ_ID,
+          },
+        ],
+        categorias: [
+          ...fgCategories(),
+          {
+            categoria_id: "e9999999-9999-4999-8999-999999999999",
+            nombre: "Categoría Ajena Raeyz",
+            empresa_id: RAEYZ_ID,
+          },
+        ],
+        brand: fgBrand(brandModule),
+        error: null,
+      },
+      FG_V2_PRESENTATION,
+    );
+
+    // Hero: manifest title/subtitle/image, orange <em> segment and orange CTA tokens.
+    assert.ok(markup.includes('data-fg-v2="hero"'));
+    assert.ok(markup.includes("/images/fg-hero.webp"));
+    assert.match(markup, /<em[^>]*>tu taller y tu obra<\/em>/);
+    assert.ok(markup.includes("Herramientas para"));
+    assert.ok(markup.includes(FG_DESCRIPTION));
+    assert.ok(markup.includes("Ver catálogo"));
+    assert.ok(markup.includes('href="/coleccion"'));
+    assert.match(
+      markup,
+      /<a[^>]*href="\/coleccion"[^>]*style="[^"]*background:var\(--color-primary\)[^"]*color:var\(--color-on-primary\)[^"]*"[^>]*>[\s\S]*?Ver catálogo/,
+    );
+
+    // Real categories anchor consumed by the FG nav, isolated by company.
+    assert.ok(markup.includes('id="categorias"'));
+    assert.ok(markup.includes("Comprá por categoría"));
+    assert.ok(markup.includes("Ver todo"));
+    assert.ok(markup.includes("Herramientas eléctricas"));
+    assert.ok(markup.includes("Jardín"));
+    assert.ok(!markup.includes("Categoría Ajena Raeyz"));
+
+    // Real featured products from SSR only, with functional sort control.
+    assert.ok(markup.includes('data-fg-v2="featured"'));
+    assert.ok(markup.includes("Productos destacados"));
+    assert.ok(markup.includes("Taladro FG"));
+    assert.ok(markup.includes("Manguera FG"));
+    assert.ok(!markup.includes("Sin stock FG"));
+    assert.ok(!markup.includes("Borrador FG"));
+    assert.ok(!markup.includes("Producto Ajeno Raeyz"));
+    assert.ok(markup.includes('aria-label="Ordenar productos"'));
+    assert.ok(markup.includes("Destacados"));
+    assert.ok(markup.includes("Menor precio"));
+    assert.ok(markup.includes("Mayor precio"));
+
+    // "+" wired to the cart; no favorites/heart control (no engine exists).
+    assert.ok(markup.includes('aria-label="Agregar Taladro FG al carrito"'));
+    assert.ok(!markup.toLowerCase().includes("favorit"));
+    assert.ok(!markup.includes('aria-label="Favorito'));
+    assert.ok(!markup.includes("heart"));
+
+    // Prototype-only fiction and unavailable sections are not rendered.
+    assert.ok(!markup.includes("¿Qué trabajo vas a hacer?"));
+    assert.ok(!markup.includes("Perforar"));
+    assert.ok(!markup.includes("Mandril"));
+    assert.ok(!markup.includes("Batería"));
+    assert.ok(!markup.includes("Velocidades"));
+    assert.ok(!markup.includes("INGCO"));
+    assert.ok(!markup.includes("LÍNEA INALÁMBRICA"));
+    assert.ok(!markup.includes("Ver ficha técnica"));
+    assert.ok(!markup.includes("10 mm"));
+    assert.ok(!markup.includes("20 V"));
+  });
+});
+
+test("FG V2 hides the categories section without real categories and shows an elegant featured empty state", async () => {
+  await withLoader({}, () => {
+    const brandModule = require(FILES.brand);
+    const { FG_V2_PRESENTATION } = require(FILES.presentation);
+    const HomePage = require(FILES.index).default;
+    const baseProps = {
+      empresaId: FG_ID,
+      brand: fgBrand(brandModule),
+      error: null,
+    };
+
+    const withoutCategories = renderWithPresentation(
+      fgBrand(brandModule),
+      HomePage,
+      { ...baseProps, productos: fgProducts(), categorias: [] },
+      FG_V2_PRESENTATION,
+    );
+    assert.ok(!withoutCategories.includes('id="categorias"'));
+    assert.ok(!withoutCategories.includes("Comprá por categoría"));
+    assert.ok(!withoutCategories.includes("Ver todo"));
+    assert.ok(withoutCategories.includes("Productos destacados"));
+    assert.ok(withoutCategories.includes("Taladro FG"));
+
+    const withoutProducts = renderWithPresentation(
+      fgBrand(brandModule),
+      HomePage,
+      { ...baseProps, productos: [], categorias: fgCategories() },
+      FG_V2_PRESENTATION,
+    );
+    assert.ok(withoutProducts.includes('data-fg-v2="featured-empty"'));
+    assert.ok(withoutProducts.includes("No hay productos disponibles"));
+    assert.ok(!withoutProducts.includes("Taladro FG"));
+    assert.ok(!withoutProducts.includes('aria-label="Ordenar productos"'));
+    assert.ok(withoutProducts.includes('id="categorias"'));
+  });
+});
+
+test("FG V2 featured sort orders by real price without mutating the selected list", async () => {
+  await withLoader({}, () => {
+    const { sortFeaturedProducts } = require(FILES.storefrontHome);
+    const [taladro, manguera, sinStock] = fgProducts();
+    const llave = { ...sinStock, nombre: "Llave FG", precio: 90, stock_efectivo: 2 };
+    const selected = [taladro, manguera, llave];
+
+    assert.deepEqual(
+      sortFeaturedProducts(selected, "featured").map((producto) => producto.nombre),
+      ["Taladro FG", "Manguera FG", "Llave FG"],
+    );
+    assert.deepEqual(
+      sortFeaturedProducts(selected, "price-asc").map((producto) => producto.nombre),
+      ["Manguera FG", "Llave FG", "Taladro FG"],
+    );
+    assert.deepEqual(
+      sortFeaturedProducts(selected, "price-desc").map((producto) => producto.nombre),
+      ["Taladro FG", "Llave FG", "Manguera FG"],
+    );
+    assert.deepEqual(
+      selected.map((producto) => producto.nombre),
+      ["Taladro FG", "Manguera FG", "Llave FG"],
+      "input list must stay unchanged",
+    );
+    assert.notEqual(sortFeaturedProducts(selected, "featured"), selected);
+  });
+});
+
+test("FG V2 product card '+' calls CartContext.addItem with real data and skips out-of-stock", async () => {
+  const calls = [];
+  const cart = {
+    addItem(empresaId, item) {
+      calls.push({ empresaId, item });
+    },
+  };
+
+  await withLoader({ cart }, () => {
+    const { FgProductCard } = require(FILES.fgV2Home);
+    const [taladro, , sinStock] = fgProducts();
+
+    const card = FgProductCard({ empresaId: FG_ID, producto: taladro });
+    const button = findReactElement(card, (node) => node.type === "button");
+    assert.ok(button, "add button must exist");
+    assert.equal(button.props["aria-label"], "Agregar Taladro FG al carrito");
+    assert.equal(button.props.disabled, false);
+    button.props.onClick();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].empresaId, FG_ID);
+    assert.equal(calls[0].item.productoId, taladro.producto_id);
+    assert.equal(calls[0].item.varianteId, null);
+    assert.equal(calls[0].item.name, "Taladro FG");
+    assert.equal(calls[0].item.price, 150);
+    assert.equal(typeof calls[0].item.image, "string");
+    assert.ok(calls[0].item.image.length > 0, "cart requires a non-empty image fallback");
+
+    const outCard = FgProductCard({ empresaId: FG_ID, producto: sinStock });
+    const outButton = findReactElement(outCard, (node) => node.type === "button");
+    assert.ok(outButton, "out-of-stock card still renders a disabled control");
+    assert.equal(outButton.props.disabled, true);
+    outButton.props.onClick();
+    assert.equal(calls.length, 1, "out-of-stock products are never added");
+  });
+});
+
+test("without FG presentation the page keeps the exact legacy Raeyz and neutral homes", async () => {
+  await withLoader({}, () => {
+    const brandModule = require(FILES.brand);
+    const { resolveStorefrontHome } = require(FILES.storefrontHome);
+    const HomeLayout = require(FILES.homeLayout).default;
+    const HomePage = require(FILES.index).default;
+
+    const raeyzProps = {
+      empresaId: RAEYZ_ID,
+      productos: fgProducts(),
+      categorias: fgCategories(),
+      brand: brandModule.RAEYZ_BRAND_SEED,
+      error: null,
+    };
+    const raeyzHome = resolveStorefrontHome(RAEYZ_ID);
+    const expectedRaeyz = renderWithBrand(
+      brandModule,
+      brandModule.RAEYZ_BRAND_SEED,
+      HomeLayout,
+      {
+        home: raeyzHome,
+        empresaId: raeyzProps.empresaId,
+        productos: raeyzProps.productos,
+        categorias: raeyzProps.categorias,
+      },
+    );
+    const raeyzMarkup = renderWithPresentation(
+      brandModule.RAEYZ_BRAND_SEED,
+      HomePage,
+      raeyzProps,
+      null,
+    );
+    assert.equal(raeyzMarkup, expectedRaeyz);
+    assert.ok(raeyzMarkup.includes("Bienvenidx a Raeyz"));
+    assert.ok(raeyzMarkup.includes("Productos Destacados"));
+    assert.ok(!raeyzMarkup.includes("data-fg-v2"));
+
+    const neutralProps = {
+      empresaId: OTHER_ID,
+      productos: fgProducts(),
+      categorias: fgCategories(),
+      brand: brandModule.NEUTRAL_BRAND,
+      error: null,
+    };
+    const neutralHome = resolveStorefrontHome(OTHER_ID);
+    const expectedNeutral = renderWithBrand(
+      brandModule,
+      brandModule.NEUTRAL_BRAND,
+      HomeLayout,
+      {
+        home: neutralHome,
+        empresaId: neutralProps.empresaId,
+        productos: neutralProps.productos,
+        categorias: neutralProps.categorias,
+      },
+    );
+    const neutralMarkup = renderWithPresentation(
+      brandModule.NEUTRAL_BRAND,
+      HomePage,
+      neutralProps,
+      null,
+    );
+    assert.equal(neutralMarkup, expectedNeutral);
+    assert.ok(neutralMarkup.includes("Bienvenidx a Tienda"));
+    assert.ok(!neutralMarkup.includes("data-fg-v2"));
+    assert.ok(!neutralMarkup.includes("Herramientas para tu taller y tu obra"));
+    assert.ok(!neutralMarkup.includes("Taladro FG"));
   });
 });
