@@ -2,12 +2,17 @@ import Link from "next/link";
 import { useRouter } from "next/router";
 import React from "react";
 import { useAuth } from "../../../context/AuthContext";
-import { instanceConfig } from "../../../config/instance";
+import { useBrand } from "../../../lib/brandContext";
 import { decidePanelAdmission } from "../../../lib/panelRouteCapabilities";
 
 type PanelLink = {
   href: string;
   label: string;
+};
+
+type PanelSidebarProps = {
+  open?: boolean;
+  onClose?: () => void;
 };
 
 const links: PanelLink[] = [
@@ -18,8 +23,9 @@ const links: PanelLink[] = [
   { href: "/panel/payments", label: "Pagos" },
 ];
 
-const PanelSidebar: React.FC = () => {
+const PanelSidebar: React.FC<PanelSidebarProps> = ({ open = false, onClose }) => {
   const router = useRouter();
+  const brand = useBrand();
   const { dbUser, sessionUser, loading } = useAuth();
 
   const visibleLinks = links.filter((link) =>
@@ -40,10 +46,29 @@ const PanelSidebar: React.FC = () => {
   };
 
   return (
-    <aside className="rz-sidebar">
+    <aside
+      id="panel-sidebar-nav"
+      className={"rz-sidebar" + (open ? " rz-sidebar--open" : "")}
+      aria-label="Navegación del panel"
+    >
       <div className="rz-sidebar-header">
-        <span className="rz-sidebar-brand">{instanceConfig.store.name}</span>
-        <span className="rz-sidebar-subtitle">Panel administrativo</span>
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-col gap-0.5">
+            <span className="rz-sidebar-brand">{brand.name}</span>
+            <span className="rz-sidebar-subtitle">Panel administrativo</span>
+          </div>
+
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="rz-panel-nav-close"
+              aria-label="Cerrar menú de navegación"
+            >
+              ×
+            </button>
+          )}
+        </div>
       </div>
 
       <nav className="rz-sidebar-nav">
@@ -54,6 +79,7 @@ const PanelSidebar: React.FC = () => {
             <Link
               key={link.href}
               href={link.href}
+              onClick={onClose}
               className={
                 "rz-sidebar-link " +
                 (active ? "rz-sidebar-link--active" : "")

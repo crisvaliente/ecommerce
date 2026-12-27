@@ -1208,7 +1208,7 @@ const handleDraft = async () => {
       )}
 
       {/* Header estado */}
-      <div className="flex items-start justify-between gap-3">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <div
             className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold ${badge.cls}`}
@@ -1472,15 +1472,16 @@ const handleDraft = async () => {
           Opciones avanzadas: imagenes
         </summary>
         <div className="mt-3">
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="font-medium text-text">Imágenes</div>
               <div className="text-xs text-muted">
                 Suma imagenes del producto y marca la principal para mostrar mejor la ficha.
+                Formatos permitidos: JPG, PNG o WebP. Tamaño máximo: 5 MB por archivo.
               </div>
             </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <Button
               variant="secondary"
               onClick={() => {
@@ -1497,7 +1498,7 @@ const handleDraft = async () => {
               </Button>
               <input
                 type="file"
-                accept="image/*"
+                accept="image/jpeg,image/png,image/webp"
                 multiple
                 className="hidden"
                 disabled={!productoId || uploadingImagen}
@@ -1583,7 +1584,7 @@ const handleDraft = async () => {
             Opciones avanzadas: variantes y stock por talle
           </summary>
           <div className="mt-3">
-          <div className="flex items-start justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="font-medium text-text">Variantes</div>
               <div className="text-xs text-muted">
@@ -1591,7 +1592,7 @@ const handleDraft = async () => {
               </div>
             </div>
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <Button
                 variant="secondary"
                 onClick={fetchVariantes}

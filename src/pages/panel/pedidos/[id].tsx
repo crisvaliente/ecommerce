@@ -386,7 +386,7 @@ const PanelPedidoDetailPage: React.FC = () => {
 
   return (
     <AdminLayout>
-      <div className="mb-6 flex items-center justify-between gap-3">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link
             href="/panel/pedidos"
