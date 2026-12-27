@@ -93,7 +93,7 @@ const PaymentsPage: React.FC = () => {
 
   return (
     <AdminLayout>
-      <div className="px-8 py-6 max-w-5xl">
+      <div className="max-w-5xl p-4 sm:px-8 sm:py-6">
         {/* Encabezado */}
         <header className="mb-6">
           <p className="text-xs uppercase tracking-[0.2em] text-slate-500">

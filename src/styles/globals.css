@@ -203,7 +203,7 @@ h6 {
 
 .rz-sidebar-link--active {
   background: linear-gradient(90deg, var(--rz-color-primary), var(--color-primary));
-  color: #ffffff;
+  color: var(--color-on-primary);
   font-weight: 600;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
@@ -224,4 +224,90 @@ h6 {
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   font-size: 0.7rem;
   color: rgba(255, 255, 255, 0.6);
+}
+
+/* === Panel responsive (scopeado a .rz-panel; no afecta la tienda pública) === */
+.rz-panel {
+  min-height: 100vh;
+  color: var(--color-text);
+}
+
+.rz-panel-main {
+  min-width: 0;
+}
+
+.rz-panel-mobile-toggle,
+.rz-panel-nav-close,
+.rz-panel-overlay {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .rz-panel .rz-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 50;
+    width: min(280px, 85vw);
+    max-width: 85vw;
+    transform: translateX(-100%);
+    transition: transform 0.2s ease;
+    overflow-y: auto;
+    box-shadow: var(--shadow-strong);
+  }
+
+  .rz-panel .rz-sidebar--open {
+    transform: translateX(0);
+  }
+
+  .rz-panel .rz-panel-mobile-toggle {
+    display: inline-flex;
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .rz-panel .rz-panel-nav-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
+    border-radius: var(--rz-radius-md);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .rz-panel .rz-panel-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    padding: 0;
+    background: rgba(0, 0, 0, 0.5);
+    cursor: pointer;
+  }
+
+  .rz-panel .rz-panel-main {
+    width: 100%;
+  }
+
+  .rz-panel .rz-sidebar-link {
+    min-height: 44px;
+  }
+
+  .rz-panel button,
+  .rz-panel input[type="submit"],
+  .rz-panel a.inline-flex {
+    min-height: 40px;
+  }
+
+  .rz-panel table {
+    min-width: 640px;
+  }
 }

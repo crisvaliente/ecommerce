@@ -235,7 +235,7 @@ const ProductosPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex w-full flex-wrap items-center gap-3 sm:w-auto">
           <Input
             as="select"
             value={filtro}

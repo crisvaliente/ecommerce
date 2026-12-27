@@ -1,6 +1,7 @@
 // src/utils/storageProductoImagen.ts
 import { FIXED_STORAGE_BUCKET } from "../config/instance";
 import { supabase } from "../lib/supabaseClient";
+import { validateProductImageFile } from "../lib/imageValidation";
 
 export const BUCKET_PRODUCTO_IMAGENES = FIXED_STORAGE_BUCKET;
 
@@ -26,23 +27,6 @@ function sanitizeId(x: string): string {
 function sanitizeExt(ext: string): string {
   const safe = (ext || "bin").replace(/[^a-z0-9]/gi, "").toLowerCase();
   return safe || "bin";
-}
-
-function getExt(file: File): string {
-  const n = file.name || "";
-  const dot = n.lastIndexOf(".");
-  if (dot !== -1 && dot < n.length - 1) {
-    const fromName = n.slice(dot + 1).toLowerCase();
-    if (fromName === "jpeg") return "jpg";
-    return sanitizeExt(fromName);
-  }
-
-  const mime = (file.type || "").toLowerCase();
-  if (mime.includes("jpeg")) return "jpg";
-  if (mime.includes("png")) return "png";
-  if (mime.includes("webp")) return "webp";
-  if (mime.includes("gif")) return "gif";
-  return "bin";
 }
 
 // --------------------------------------------------
@@ -96,8 +80,11 @@ export async function uploadProductoImagen(args: {
   if (!productoId) throw new Error("Falta productoId.");
   if (!file) throw new Error("Falta file.");
 
+  // Valida tamaño, extensión/MIME y formato real (magic bytes) antes de subir.
+  const validated = await validateProductImageFile(file);
+
   const imagenId = crypto.randomUUID();
-  const ext = getExt(file);
+  const ext = validated.ext;
 
   const path = buildProductoImagenPathCanonical({
     empresaId,
@@ -112,7 +99,7 @@ export async function uploadProductoImagen(args: {
     .from(BUCKET_PRODUCTO_IMAGENES)
     .upload(path, file, {
       upsert: false,
-      contentType: file.type || undefined,
+      contentType: validated.mimeType,
       cacheControl: "3600",
     });
 
@@ -121,7 +108,7 @@ export async function uploadProductoImagen(args: {
   return {
     path,
     legacyUrlImagen: path,
-    mimeType: file.type,
+    mimeType: validated.mimeType,
     size: file.size,
     originalName: file.name,
     imagenId,

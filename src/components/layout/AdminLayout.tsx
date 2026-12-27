@@ -1,10 +1,10 @@
 // src/components/layout/AdminLayout.tsx
-import React, { ReactNode, useEffect } from "react";
+import React, { ReactNode, useEffect, useState } from "react";
 import { useRouter } from "next/router";
 import { useAuth } from "../../context/AuthContext";
+import { useBrand } from "../../lib/brandContext";
 import PanelSidebar from "./panel/Sidebar";
 import PanelNavbar from "./panel/Navbar";
-import { instanceConfig } from "../../config/instance";
 import { decidePanelAdmission } from "../../lib/panelRouteCapabilities";
 
 interface AdminLayoutProps {
@@ -17,14 +17,52 @@ type InterstitialProps = {
 };
 
 const PanelInterstitial: React.FC<InterstitialProps> = ({ title, message }) => {
+  const brand = useBrand();
+
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#EEECE1] px-6">
-      <div className="w-full max-w-md rounded-[28px] border border-stone-200 bg-white p-8 text-center shadow-sm">
-        <p className="text-xs font-semibold uppercase tracking-[0.24em] text-[#E30B13]">
-          {instanceConfig.store.name} Admin
+    <div className="rz-panel flex min-h-screen items-center justify-center bg-background px-6 text-text">
+      <div className="w-full max-w-md rounded-[28px] border border-border bg-surface p-8 text-center shadow-sm">
+        <p
+          className="text-xs font-semibold uppercase tracking-[0.24em]"
+          style={{ color: "var(--color-accent-text)" }}
+        >
+          {brand.name} Admin
         </p>
-        <h1 className="mt-3 text-2xl font-semibold text-[#0D0D0E]">{title}</h1>
-        <p className="mt-3 text-sm leading-6 text-stone-600">{message}</p>
+        <h1 className="mt-3 text-2xl font-semibold text-text">{title}</h1>
+        <p className="mt-3 text-sm leading-6 text-muted">{message}</p>
+      </div>
+    </div>
+  );
+};
+
+const PanelShell: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const closeMobileNav = () => setMobileNavOpen(false);
+
+  return (
+    <div className="rz-panel flex min-h-screen">
+      <PanelSidebar open={mobileNavOpen} onClose={closeMobileNav} />
+
+      {mobileNavOpen && (
+        <button
+          type="button"
+          aria-label="Cerrar menú de navegación"
+          className="rz-panel-overlay"
+          onClick={closeMobileNav}
+        />
+      )}
+
+      <div className="rz-panel-main flex min-w-0 flex-1 flex-col">
+        <PanelNavbar
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          mobileNavOpen={mobileNavOpen}
+        />
+
+        <main className="flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
+            {children}
+          </div>
+        </main>
       </div>
     </div>
   );
@@ -73,22 +111,7 @@ const AdminLayout: React.FC<AdminLayoutProps> = ({ children }) => {
     );
   }
 
-  return (
-    <div className="flex min-h-screen">
-      <PanelSidebar />
-
-      <div className="flex flex-1 flex-col">
-        <PanelNavbar />
-
-        <main className="flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-6xl px-6 py-8">
-            {children}
-          </div>
-        </main>
-      </div>
-    </div>
-  );
+  return <PanelShell>{children}</PanelShell>;
 };
 
 export default AdminLayout;
-

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/router";
+import Link from "next/link";
 import { supabase } from "../../lib/supabaseClient";
 import { useAuth } from "../../context/AuthContext";
 import { getSafeAuthReturn } from "../../lib/buyerCheckout";
@@ -123,6 +124,15 @@ export default function LoginPage() {
           className="rounded border p-2"
           autoComplete="current-password"
         />
+        <div className="text-right text-sm">
+          <Link
+            href="/auth/recuperar"
+            className="underline"
+            style={{ color: "var(--color-accent-text)" }}
+          >
+            ¿Olvidaste tu contraseña?
+          </Link>
+        </div>
         <button
           type="submit"
           disabled={loading}
