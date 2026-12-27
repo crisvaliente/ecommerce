@@ -1,10 +1,13 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 // Resolves one company's visual identity from public.empresa_marca (ADR 0001
-// §3 and ADR 0004). Without a stored row, or if the read fails, the caller gets
-// the neutral platform identity; never the Raeyz brand from instance.config.
-// Asset paths are re-validated here so a row from company A can never point at
-// another company's Storage objects.
+// §3 and ADR 0004). A stored row always wins. Without a row (or if the read
+// fails) the caller gets the code seed for that exact company when one exists
+// (currently only Raeyz, so its current storefront keeps its identity without
+// a DB migration or Storage bucket), otherwise the neutral platform identity.
+// It never falls back to instance.config.json, another company's brand, or a
+// seed matched by host/name. Asset paths are re-validated here so a row from
+// company A can never point at another company's Storage objects.
 
 export type BrandFont = "Inter" | "Raleway" | null;
 
@@ -45,6 +48,52 @@ export const NEUTRAL_BRAND: BrandConfig = Object.freeze({
   fontBody: "Inter",
   version: 0,
 });
+
+// Exact company id of Raeyz. Source of truth: public.empresa / empresa_dominio
+// (local environment maps raeyz.tiendaro.com -> this company named "Raeyz").
+// If another environment provisions a different empresa_id, a row in
+// public.empresa_marca (or updating this manifest) is required; host/name are
+// never used to match the seed.
+export const RAEYZ_EMPRESA_ID = "669feff4-52e4-4d84-9728-1336d6eb3fed";
+
+// Minimal code seed preserving Raeyz's current identity until its row is loaded
+// into public.empresa_marca. Static assets live in public/images, so no Storage
+// bucket is needed. border/muted stay null and are derived from colorText by
+// brandUi (0.18 / 0.68), matching the current stylesheet exactly.
+export const RAEYZ_BRAND_SEED: BrandConfig = Object.freeze({
+  name: "Raeyz",
+  description: "Raeyz ecommerce storefront",
+  logoPath: "/images/logo.PNG",
+  heroPath: "/images/obra.png",
+  faviconPath: "/images/favicon.ico",
+  colorBg: "#e7e2d3",
+  colorSurface: "#f8f5ec",
+  colorDark: "#0d0d0e",
+  colorText: "#0d0d0e",
+  colorTextInverse: "#fcfaf4",
+  colorPrimary: "#e30b13",
+  colorBorder: null,
+  colorMuted: null,
+  fontTitle: "Raleway",
+  fontBody: "Inter",
+  version: 1,
+});
+
+export const COMPANY_BRAND_SEEDS: Readonly<Record<string, BrandConfig>> = Object.freeze({
+  [RAEYZ_EMPRESA_ID]: RAEYZ_BRAND_SEED,
+});
+
+export function seedBrandForCompany(empresaId: string): BrandConfig | null {
+  if (typeof empresaId !== "string") return null;
+  const key = empresaId.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(COMPANY_BRAND_SEEDS, key)
+    ? COMPANY_BRAND_SEEDS[key]
+    : null;
+}
+
+export function fallbackBrandForCompany(empresaId: string): BrandConfig {
+  return seedBrandForCompany(empresaId) ?? NEUTRAL_BRAND;
+}
 
 type EmpresaMarcaRow = {
   nombre: string;
@@ -92,7 +141,7 @@ function scopedBrandPath(empresaId: string, value: string | null): string | null
   if (!value.startsWith(prefix)) return null;
   const filename = value.slice(prefix.length);
   if (!SAFE_FILENAME.test(filename)) return null;
-  if (filename === "." || filename === "..") return null;
+  if (filename === "." || filename === ".." || filename.includes("..")) return null;
   return value;
 }
 
@@ -104,6 +153,7 @@ export async function loadStoreBrand(
   client: Pick<SupabaseClient, "from">,
   empresaId: string,
 ): Promise<BrandConfig> {
+  const fallback = fallbackBrandForCompany(empresaId);
   try {
     const { data, error } = await client
       .from("empresa_marca")
@@ -111,7 +161,7 @@ export async function loadStoreBrand(
       .eq("empresa_id", empresaId)
       .maybeSingle();
 
-    if (error || !data) return NEUTRAL_BRAND;
+    if (error || !data) return fallback;
 
     const row = data as unknown as EmpresaMarcaRow;
     const version = Number(row.version);
@@ -134,6 +184,6 @@ export async function loadStoreBrand(
       version: Number.isFinite(version) ? version : NEUTRAL_BRAND.version,
     };
   } catch {
-    return NEUTRAL_BRAND;
+    return fallback;
   }
 }

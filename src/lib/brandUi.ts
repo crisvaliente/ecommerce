@@ -105,20 +105,40 @@ export function renderBrandVarsCss(brand: BrandConfig): string {
   );
 }
 
-function isSafeBrandPath(path: string): boolean {
-  const segments = path.split("/");
-  if (segments.length < 2) return false;
-  return segments.every((segment) => SAFE_SEGMENT.test(segment) && segment !== "." && segment !== "..");
+const PUBLIC_STATIC_ASSET = /^\/images\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+// Only known-shape public assets under /images can be referenced as static
+// brand paths (used by the code seed while Storage is not provisioned).
+function isPublicStaticBrandPath(path: string): boolean {
+  if (!PUBLIC_STATIC_ASSET.test(path)) return false;
+  if (path.includes("..") || path.includes("//")) return false;
+  return true;
 }
 
-// Public Storage URL for a validated brand asset path. Returns null when the
-// company has no asset, the path is malformed, or the Supabase origin is not
-// configured (callers then render a text/placeholder fallback).
+// Storage paths must keep the exact empresa/<empresaId>/marca/<filename> shape.
+// Cross-company scoping is enforced earlier by loadStoreBrand (which knows the
+// empresaId); here we only accept well-formed scoped Storage paths.
+function isStorageBrandPath(path: string): boolean {
+  if (!path.startsWith("empresa/") || path.includes("//") || path.includes("..")) return false;
+  const segments = path.split("/");
+  if (segments.length !== 4) return false;
+  const [root, empresaId, folder, filename] = segments;
+  if (root !== "empresa" || folder !== "marca") return false;
+  if (!SAFE_SEGMENT.test(empresaId) || empresaId === "." || empresaId === "..") return false;
+  if (!SAFE_SEGMENT.test(filename) || filename === "." || filename === "..") return false;
+  return true;
+}
+
+// Public static path or public Storage URL for a validated brand asset path.
+// Returns null when the path is malformed/unsupported or, for Storage paths,
+// when the Supabase origin is not configured (callers then render a fallback).
 export function brandAssetUrl(
   path: string | null | undefined,
   supabaseUrl: string | undefined = process.env.NEXT_PUBLIC_SUPABASE_URL,
 ): string | null {
-  if (typeof path !== "string" || path.length === 0 || !isSafeBrandPath(path)) return null;
+  if (typeof path !== "string" || path.length === 0) return null;
+  if (isPublicStaticBrandPath(path)) return path;
+  if (!isStorageBrandPath(path)) return null;
   if (typeof supabaseUrl !== "string" || supabaseUrl.trim().length === 0) return null;
   const origin = supabaseUrl.trim().replace(/\/+$/, "");
   return `${origin}/storage/v1/object/public/${BRAND_ASSETS_BUCKET}/${path}`;
