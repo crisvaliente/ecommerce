@@ -22,6 +22,7 @@ export type StorefrontPresentation = {
   variant: "fg-v2";
   topBar: { delivery: string; location: string };
   nav: readonly StorefrontNavEntry[];
+  features?: { readonly checkoutEnabled: boolean };
 };
 
 // FG V2 presentation. Copy and location come from the delivered JUMP prototype.
@@ -45,6 +46,7 @@ export const FG_V2_PRESENTATION: StorefrontPresentation = Object.freeze({
     Object.freeze({ label: "Contacto", href: "/contacto" }),
     Object.freeze({ label: "Mi cuenta", href: "/mi-cuenta" }),
   ]),
+  features: Object.freeze({ checkoutEnabled: false }),
 });
 
 // Frozen registry keyed by the exact lowercase empresa_id. No company without

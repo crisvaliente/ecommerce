@@ -13,6 +13,7 @@ const API_SECURITY_FILE = new URL("../src/lib/apiSecurity.ts", import.meta.url).
 
 const STORE_A = { hostname: "raeyz.com", empresaId: "11111111-1111-4111-8111-111111111111" };
 const STORE_B = { hostname: "ferreteria.example", empresaId: "22222222-2222-4222-8222-222222222222" };
+const STORE_FG = { hostname: "fg.localhost", empresaId: "34f72f79-8a9c-44a9-aa4f-a881a354f3a2" };
 const DIRECCION_ID = "33333333-3333-4333-8333-333333333333";
 const PEDIDO_ID = "44444444-4444-4444-8444-444444444444";
 const IDEMPOTENCY_KEY = "55555555-5555-4555-8555-555555555555";
@@ -128,6 +129,29 @@ async function createOrder({ rpcResult = CREATED, request: requestOptions, ...de
   await handler(request(requestOptions), res);
   return { status: res.statusCode, body: res.payload, headers: res.headers, calls };
 }
+
+test("S1: FG pre-delivery disables order creation before the RPC with no-store 409", async () => {
+  const previous = process.env.STOREFRONT_FG_CHECKOUT_ENABLED;
+  delete process.env.STOREFRONT_FG_CHECKOUT_ENABLED;
+  try {
+    const result = await createOrder({
+      stores: [STORE_FG],
+      request: {
+        host: STORE_FG.hostname,
+        headers: { origin: `https://${STORE_FG.hostname}` },
+        body: { empresa_id: STORE_FG.empresaId, direccion_envio_id: DIRECCION_ID, items: ITEMS },
+      },
+    });
+    assert.deepEqual(
+      { status: result.status, body: result.body, cache: result.headers["Cache-Control"] },
+      { status: 409, body: { error: "compra_deshabilitada" }, cache: "no-store" },
+    );
+    assert.deepEqual(result.calls.rpc, []);
+  } finally {
+    if (previous === undefined) delete process.env.STOREFRONT_FG_CHECKOUT_ENABLED;
+    else process.env.STOREFRONT_FG_CHECKOUT_ENABLED = previous;
+  }
+});
 
 test("S1: each domain creates the order for its own store", async () => {
   for (const store of [STORE_A, STORE_B]) {

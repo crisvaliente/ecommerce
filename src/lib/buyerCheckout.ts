@@ -270,6 +270,11 @@ export function checkoutOrderError(error: string | undefined): CheckoutError {
         message: "No hay stock suficiente para alguna de las cantidades. Revisá el carrito.",
         action: null,
       };
+    case "compra_deshabilitada":
+      return {
+        message: "Las compras online todavía no están habilitadas en esta tienda. Volvé pronto.",
+        action: null,
+      };
     case "idempotency_key_reused":
       return {
         message: "La intención de compra no coincide con el carrito actual. No generamos otro pedido por seguridad.",
@@ -310,6 +315,11 @@ export function checkoutPaymentError(error: string | undefined): CheckoutError {
       return { message: "El pedido ya no admite nuevos intentos de pago.", action: null };
     case "unauthorized":
       return { message: "Tu sesión venció. Iniciá sesión para continuar.", action: "login" };
+    case "compra_deshabilitada":
+      return {
+        message: "Las compras online todavía no están habilitadas en esta tienda. Volvé pronto.",
+        action: null,
+      };
     case "pagos_no_configurados":
     case "pagos_no_disponibles":
       return { message: "Esta tienda todavía no puede cobrar online. Probá más tarde.", action: null };
