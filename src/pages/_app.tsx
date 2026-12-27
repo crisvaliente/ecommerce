@@ -10,47 +10,68 @@ import { CartProvider } from "../components/ui/CartContext";
 import { AuthProvider } from "../context/AuthContext";
 import PanelRouteGate from "../components/layout/PanelRouteGate";
 import { BrandProvider } from "../lib/brandContext";
+import { PresentationProvider } from "../lib/presentationContext";
 import { resolveRequestBrand } from "../lib/brandRequest";
+import { resolveRequestPresentation, type StorefrontPresentation } from "../lib/storefrontPresentation";
 import { brandFaviconHref, renderBrandVarsCss } from "../lib/brandUi";
 import { loadStoreBrand, type BrandConfig } from "../lib/storeBrand";
 import { createStoreDomainLookup } from "../lib/storeRequest";
 import {
   incomingAppBrand,
+  incomingAppPresentation,
   persistAppBrand,
+  persistAppPresentation,
   resolveAppBrand,
+  resolveAppPresentation,
 } from "../lib/brandClient";
 import "../styles/globals.css";
 
-type MyAppProps = AppProps & { brand?: BrandConfig };
+type MyAppProps = AppProps & {
+  brand?: BrandConfig;
+  presentation?: StorefrontPresentation | null;
+};
 
-// The brand is resolved per request from the direct Host header (host ->
-// empresa via empresa_dominio -> empresa_marca). App.getInitialProps is the
-// minimal mechanism that reaches every public page, including those without
-// their own getServerSideProps (/, /checkout/resultado, /mi-cuenta, ...).
+// The brand and the company presentation are resolved per request from the
+// direct Host header (host -> empresa via empresa_dominio -> empresa_marca /
+// presentation registry). App.getInitialProps is the minimal mechanism that
+// reaches every public page, including those without their own
+// getServerSideProps (/, /checkout/resultado, /mi-cuenta, ...).
 // Consequence: defining getInitialProps in _app disables Next.js Automatic
 // Static Optimization, so every page is rendered on the server per request.
-// That is required anyway because the brand depends on the request host.
+// That is required anyway because both depend on the request host.
 MyApp.getInitialProps = async (appContext: AppContext) => {
   const appProps = await App.getInitialProps(appContext);
   const req = appContext.ctx.req;
 
   // Client transitions run getInitialProps without ctx.req. Do not resolve (or
-  // fetch) a brand there and omit the brand prop so it cannot overwrite the
-  // real brand that MyApp keeps in client state from the last SSR render.
+  // fetch) brand/presentation there and omit both props so they cannot
+  // overwrite the values MyApp keeps in client state from the last SSR render.
   if (!req || typeof window !== "undefined") return appProps;
 
   // The server-only branch above is compiled out of the client bundle, so
   // supabaseServer (SUPABASE_SERVICE_ROLE_KEY) is excluded from client chunks.
   const { supabaseServer } = await import("../lib/supabaseServer");
-  const brand = await resolveRequestBrand(req, {
-    findByHostname: createStoreDomainLookup(supabaseServer),
-    loadBrand: (empresaId) => loadStoreBrand(supabaseServer, empresaId),
-  });
+  // Both resolutions share one host -> empresa lookup. The memo lives in this
+  // request's closure only (no module-level state), so each SSR request still
+  // resolves its own tenant from its own Host header.
+  const lookup = createStoreDomainLookup(supabaseServer);
+  let tenantLookup: ReturnType<typeof lookup> | undefined;
+  const findByHostname = (hostname: string) => {
+    tenantLookup ??= lookup(hostname);
+    return tenantLookup;
+  };
+  const [brand, presentation] = await Promise.all([
+    resolveRequestBrand(req, {
+      findByHostname,
+      loadBrand: (empresaId) => loadStoreBrand(supabaseServer, empresaId),
+    }),
+    resolveRequestPresentation(req, { findByHostname }),
+  ]);
 
-  return { ...appProps, brand };
+  return { ...appProps, brand, presentation };
 };
 
-function MyApp({ Component, pageProps, brand }: MyAppProps) {
+function MyApp({ Component, pageProps, brand, presentation }: MyAppProps) {
   const router = useRouter();
   const isPanelRoute = router.pathname === "/panel" || router.pathname.startsWith("/panel/");
   const incomingBrand = incomingAppBrand(brand, pageProps?.brand);
@@ -58,6 +79,16 @@ function MyApp({ Component, pageProps, brand }: MyAppProps) {
   // no brand state is ever shared between server requests.
   const [persistedBrand, setPersistedBrand] = useState<BrandConfig | undefined>(incomingBrand);
   const resolvedBrand = resolveAppBrand(incomingBrand, persistedBrand);
+  const incomingPresentation = incomingAppPresentation(
+    presentation ?? undefined,
+    pageProps?.presentation,
+  );
+  // Same per-instance persistence for the presentation (no server-shared
+  // state): a client transition without req keeps the last SSR presentation.
+  const [persistedPresentation, setPersistedPresentation] = useState<
+    StorefrontPresentation | undefined
+  >(incomingPresentation);
+  const resolvedPresentation = resolveAppPresentation(incomingPresentation, persistedPresentation);
   const favicon = brandFaviconHref(resolvedBrand);
 
   useEffect(() => {
@@ -66,40 +97,48 @@ function MyApp({ Component, pageProps, brand }: MyAppProps) {
     }
   }, [incomingBrand]);
 
+  useEffect(() => {
+    if (incomingPresentation) {
+      setPersistedPresentation((previous) => persistAppPresentation(incomingPresentation, previous));
+    }
+  }, [incomingPresentation]);
+
   return (
     <BrandProvider brand={resolvedBrand}>
-      <Head>
-        <title>{resolvedBrand.name}</title>
-        {resolvedBrand.description && (
-          <meta name="description" content={resolvedBrand.description} />
-        )}
-        {favicon && <link rel="icon" href={favicon} />}
-      </Head>
-      <style
-        id="brand-vars"
-        dangerouslySetInnerHTML={{ __html: renderBrandVarsCss(resolvedBrand) }}
-      />
-      <AuthProvider>
-        <CartProvider>
-          {isPanelRoute ? (
-            // 🌑 Mundo PANEL (sin header/footer públicos)
-            <main className="min-h-screen">
-              <PanelRouteGate>
-                <Component {...pageProps} />
-              </PanelRouteGate>
-            </main>
-          ) : (
-            // 🌕 Mundo PÚBLICO (con header + footer)
-            <>
-              <Header />
-              <main className="min-h-screen">
-                <Component {...pageProps} />
-              </main>
-              <Footer />
-            </>
+      <PresentationProvider presentation={resolvedPresentation}>
+        <Head>
+          <title>{resolvedBrand.name}</title>
+          {resolvedBrand.description && (
+            <meta name="description" content={resolvedBrand.description} />
           )}
-        </CartProvider>
-      </AuthProvider>
+          {favicon && <link rel="icon" href={favicon} />}
+        </Head>
+        <style
+          id="brand-vars"
+          dangerouslySetInnerHTML={{ __html: renderBrandVarsCss(resolvedBrand) }}
+        />
+        <AuthProvider>
+          <CartProvider>
+            {isPanelRoute ? (
+              // 🌑 Mundo PANEL (sin header/footer públicos)
+              <main className="min-h-screen">
+                <PanelRouteGate>
+                  <Component {...pageProps} />
+                </PanelRouteGate>
+              </main>
+            ) : (
+              // 🌕 Mundo PÚBLICO (con header + footer)
+              <>
+                <Header />
+                <main className="min-h-screen">
+                  <Component {...pageProps} />
+                </main>
+                <Footer />
+              </>
+            )}
+          </CartProvider>
+        </AuthProvider>
+      </PresentationProvider>
     </BrandProvider>
   );
 }
