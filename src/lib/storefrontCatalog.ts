@@ -3,6 +3,7 @@ import {
   type DirectHostRequest,
   type TenantDomainLookup,
 } from "./storefrontTenant.ts";
+import { NEUTRAL_BRAND, type BrandConfig } from "./storeBrand.ts";
 
 const BUCKET_PRODUCTO_IMAGENES = "producto-imagenes";
 
@@ -49,6 +50,7 @@ type ServerContext = {
 type ServerDependencies = {
   findByHostname: TenantDomainLookup;
   loadCatalog: (empresaId: string) => Promise<ProductoStorefront[]>;
+  loadBrand?: (empresaId: string) => Promise<BrandConfig>;
   logLookupFailure: (hostname: string) => void;
 };
 
@@ -181,17 +183,40 @@ export async function resolveStorefrontServerSideProps(
     context.res.statusCode = 503;
     context.res.setHeader("Cache-Control", "no-store");
     dependencies.logLookupFailure(resolution.hostname);
-    return { props: { empresaId: null, productos: [], error: "storefront_unavailable" as const } };
-  }
-
-  try {
-    const productos = await dependencies.loadCatalog(resolution.tenant.empresaId);
-    return { props: { empresaId: resolution.tenant.empresaId, productos, error: null } };
-  } catch {
     return {
       props: {
-        empresaId: resolution.tenant.empresaId,
+        empresaId: null,
         productos: [],
+        brand: NEUTRAL_BRAND,
+        error: "storefront_unavailable" as const,
+      },
+    };
+  }
+
+  const empresaId = resolution.tenant.empresaId;
+  // Brand resolution is best effort: a failed brand read degrades to the
+  // neutral identity, it never replaces the catalog with a 503.
+  const loadBrand = dependencies.loadBrand;
+  const brandPromise: Promise<BrandConfig> = loadBrand
+    ? Promise.resolve()
+        .then(() => loadBrand(empresaId))
+        .then((brand) => brand ?? NEUTRAL_BRAND)
+        .catch(() => NEUTRAL_BRAND)
+    : Promise.resolve(NEUTRAL_BRAND);
+
+  try {
+    const [productos, brand] = await Promise.all([
+      dependencies.loadCatalog(empresaId),
+      brandPromise,
+    ]);
+    return { props: { empresaId, productos, brand, error: null } };
+  } catch {
+    const brand = await brandPromise;
+    return {
+      props: {
+        empresaId,
+        productos: [],
+        brand,
         error: "product_read_failed" as const,
       },
     };

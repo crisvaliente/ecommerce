@@ -1,0 +1,146 @@
+import { NEUTRAL_BRAND, type BrandConfig, type BrandFont } from "./storeBrand.ts";
+
+// Presentation helpers for the per-company brand resolved on the server
+// (ADR 0001 §3 / ADR 0004). Everything here is deterministic and side-effect
+// free so the SSR <style id="brand-vars"> and the public assets can be asserted
+// in unit tests without a database or network.
+
+export const BRAND_ASSETS_BUCKET = "marca-archivos";
+
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
+
+export const NEUTRAL_IMAGE_PLACEHOLDER =
+  "data:image/svg+xml;utf8," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="100" viewBox="0 0 80 100"></svg>',
+  );
+
+const FONT_STACKS: Record<"Inter" | "Raleway", string> = {
+  Inter: '"Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  Raleway: '"Raleway", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+};
+
+export type BrandPalette = {
+  colorBg: string;
+  colorSurface: string;
+  colorDark: string;
+  colorText: string;
+  colorTextInverse: string;
+  colorPrimary: string;
+  colorBorder: string;
+  colorMuted: string;
+  fontTitle: "Inter" | "Raleway";
+  fontBody: "Inter" | "Raleway";
+};
+
+function validHex(value: string | null | undefined, fallback: string): string {
+  return typeof value === "string" && HEX_COLOR.test(value) ? value.toLowerCase() : fallback;
+}
+
+function rgbaFromHex(hex: string, alpha: number): string {
+  const red = Number.parseInt(hex.slice(1, 3), 16);
+  const green = Number.parseInt(hex.slice(3, 5), 16);
+  const blue = Number.parseInt(hex.slice(5, 7), 16);
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
+function validFont(value: BrandFont | null | undefined, fallback: "Inter" | "Raleway"): "Inter" | "Raleway" {
+  return value === "Inter" || value === "Raleway" ? value : fallback;
+}
+
+// Missing colors fall back to the neutral platform palette, never to Raeyz.
+// Border and muted have no neutral "brand" source, so when a company defines
+// its text color but leaves them null they are derived from that text color
+// with the same alpha steps the original stylesheet used (0.18 / 0.68).
+// Without a text color the neutral fallbacks are used as-is.
+export function resolveBrandPalette(brand: BrandConfig): BrandPalette {
+  const colorText = validHex(brand.colorText, NEUTRAL_BRAND.colorText as string);
+  const colorTextSource = validHex(brand.colorText, "");
+
+  const colorBorder = brand.colorBorder
+    ? validHex(brand.colorBorder, NEUTRAL_BRAND.colorBorder as string)
+    : colorTextSource
+      ? rgbaFromHex(colorTextSource, 0.18)
+      : (NEUTRAL_BRAND.colorBorder as string);
+
+  const colorMuted = brand.colorMuted
+    ? validHex(brand.colorMuted, NEUTRAL_BRAND.colorMuted as string)
+    : colorTextSource
+      ? rgbaFromHex(colorTextSource, 0.68)
+      : (NEUTRAL_BRAND.colorMuted as string);
+
+  return {
+    colorBg: validHex(brand.colorBg, NEUTRAL_BRAND.colorBg as string),
+    colorSurface: validHex(brand.colorSurface, NEUTRAL_BRAND.colorSurface as string),
+    colorDark: validHex(brand.colorDark, NEUTRAL_BRAND.colorDark as string),
+    colorText,
+    colorTextInverse: validHex(brand.colorTextInverse, NEUTRAL_BRAND.colorTextInverse as string),
+    colorPrimary: validHex(brand.colorPrimary, NEUTRAL_BRAND.colorPrimary as string),
+    colorBorder,
+    colorMuted,
+    fontTitle: validFont(brand.fontTitle, validFont(NEUTRAL_BRAND.fontTitle, "Inter")),
+    fontBody: validFont(brand.fontBody, validFont(NEUTRAL_BRAND.fontBody, "Inter")),
+  };
+}
+
+// Deterministic CSS text for the SSR <style id="brand-vars"> block. Variable
+// order and formatting are stable so the same BrandConfig always emits the
+// same bytes (no flash between server HTML and hydration).
+export function renderBrandVarsCss(brand: BrandConfig): string {
+  const palette = resolveBrandPalette(brand);
+  return (
+    ":root{" +
+    `--color-bg:${palette.colorBg};` +
+    `--color-surface:${palette.colorSurface};` +
+    `--color-dark:${palette.colorDark};` +
+    `--color-text:${palette.colorText};` +
+    `--color-text-inverse:${palette.colorTextInverse};` +
+    `--color-primary:${palette.colorPrimary};` +
+    `--color-border:${palette.colorBorder};` +
+    `--color-muted:${palette.colorMuted};` +
+    `--font-title:${FONT_STACKS[palette.fontTitle]};` +
+    `--font-body:${FONT_STACKS[palette.fontBody]};` +
+    "}"
+  );
+}
+
+function isSafeBrandPath(path: string): boolean {
+  const segments = path.split("/");
+  if (segments.length < 2) return false;
+  return segments.every((segment) => SAFE_SEGMENT.test(segment) && segment !== "." && segment !== "..");
+}
+
+// Public Storage URL for a validated brand asset path. Returns null when the
+// company has no asset, the path is malformed, or the Supabase origin is not
+// configured (callers then render a text/placeholder fallback).
+export function brandAssetUrl(
+  path: string | null | undefined,
+  supabaseUrl: string | undefined = process.env.NEXT_PUBLIC_SUPABASE_URL,
+): string | null {
+  if (typeof path !== "string" || path.length === 0 || !isSafeBrandPath(path)) return null;
+  if (typeof supabaseUrl !== "string" || supabaseUrl.trim().length === 0) return null;
+  const origin = supabaseUrl.trim().replace(/\/+$/, "");
+  return `${origin}/storage/v1/object/public/${BRAND_ASSETS_BUCKET}/${path}`;
+}
+
+export function brandLogoSrc(
+  brand: BrandConfig,
+  supabaseUrl: string | undefined = process.env.NEXT_PUBLIC_SUPABASE_URL,
+): string | null {
+  return brandAssetUrl(brand.logoPath, supabaseUrl);
+}
+
+export function brandHeroSrc(
+  brand: BrandConfig,
+  supabaseUrl: string | undefined = process.env.NEXT_PUBLIC_SUPABASE_URL,
+): string | null {
+  return brandAssetUrl(brand.heroPath, supabaseUrl);
+}
+
+export function brandFaviconHref(
+  brand: BrandConfig,
+  supabaseUrl: string | undefined = process.env.NEXT_PUBLIC_SUPABASE_URL,
+): string | null {
+  return brandAssetUrl(brand.faviconPath, supabaseUrl);
+}

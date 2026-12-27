@@ -7,11 +7,13 @@ import CartButton from '../ui/CartButton';
 import { useCart } from '../ui/CartContext';
 import LoginMenu from './LoginMenu';
 import { useAuth } from '../../context/AuthContext';
-import Image from 'next/image';
-import { instanceConfig } from '../../config/instance';
+import { useBrand } from '../../lib/brandContext';
+import { brandLogoSrc } from '../../lib/brandUi';
 
 const Header: React.FC = () => {
   const router = useRouter();
+  const brand = useBrand();
+  const logoSrc = brandLogoSrc(brand);
   const { itemCount } = useCart();
   const [menuOpen, setMenuOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -58,13 +60,20 @@ const Header: React.FC = () => {
         {/* Logo */}
         <div className="flex-shrink-0 bg-background p-1 rounded">
           <Link href="/">
-            <Image
-              src={instanceConfig.store.assets.logo}
-              alt={`Logo ${instanceConfig.store.name}`}
-              width={40}
-              height={40}
-              className="h-10 w-auto"
-            />
+            {logoSrc ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={logoSrc}
+                alt={`Logo ${brand.name}`}
+                width={40}
+                height={40}
+                className="h-10 w-auto"
+              />
+            ) : (
+              <span className="block px-1 text-lg font-semibold leading-10 text-primary">
+                {brand.name}
+              </span>
+            )}
           </Link>
         </div>
 

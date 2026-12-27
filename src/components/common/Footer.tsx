@@ -1,23 +1,30 @@
 import React from "react";
 import Link from "next/link";
-import Image from "next/image";
-import { instanceConfig } from "../../config/instance";
+import { useBrand } from "../../lib/brandContext";
+import { brandLogoSrc } from "../../lib/brandUi";
 
 const Footer: React.FC = () => {
-  const { name, description, assets } = instanceConfig.store;
+  const brand = useBrand();
+  const { name, description } = brand;
+  const logoSrc = brandLogoSrc(brand);
 
   return (
     <footer className="bg-background p-8 text-foreground">
       <div className="container mx-auto grid grid-cols-1 gap-8 md:grid-cols-2">
         <div>
           <h3 className="mb-4 text-xl font-bold text-primary">
-            <Image
-              src={assets.logo}
-              alt={`Logo ${name}`}
-              width={40}
-              height={40}
-              className="h-10 w-auto"
-            />
+            {logoSrc ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={logoSrc}
+                alt={`Logo ${name}`}
+                width={40}
+                height={40}
+                className="h-10 w-auto"
+              />
+            ) : (
+              <span>{name}</span>
+            )}
           </h3>
           {description && <p>{description}</p>}
         </div>

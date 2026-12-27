@@ -6,22 +6,25 @@
 @tailwind components;
 @tailwind utilities;
 
-/* === Design System Raeyz – Core Tokens === */
+/* === Design System – Core Tokens === */
 
 
 
 /* 2) CSS Variables globales */
+/* Neutral platform defaults (never a store brand). The per-company brand is
+   injected per request by _app as <style id="brand-vars">:root{...}</style>,
+   which overrides these values because it is rendered after this stylesheet. */
 :root {
-  --color-bg: #e7e2d3;
-  --color-surface: #f8f5ec;
-  --color-dark: #0d0d0e;
-  --color-text: #0d0d0e;
-  --color-text-inverse: #fcfaf4;
-  --color-primary: #e30b13;
-  --color-border: rgba(13, 13, 14, 0.18);
-  --color-muted: rgba(13, 13, 14, 0.68);
+  --color-bg: #f8fafc;
+  --color-surface: #ffffff;
+  --color-dark: #1f2937;
+  --color-text: #111827;
+  --color-text-inverse: #ffffff;
+  --color-primary: #334155;
+  --color-border: #e2e8f0;
+  --color-muted: #64748b;
 
-  --font-title: "Raleway", system-ui, -apple-system, BlinkMacSystemFont,
+  --font-title: "Inter", system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", sans-serif;
   --font-body: "Inter", system-ui, -apple-system, BlinkMacSystemFont,
     "Segoe UI", sans-serif;
@@ -64,7 +67,7 @@ body {
   background-color: var(--color-bg);
   background-image: radial-gradient(
     circle at top,
-    rgba(227, 11, 19, 0.05),
+    color-mix(in srgb, var(--color-primary) 5%, transparent),
     transparent 28%
   );
   color: var(--color-text);
@@ -78,7 +81,7 @@ body {
   box-sizing: border-box;
 }
 
-/* Scroll minimal Raeyz */
+/* Scroll minimal */
 * {
   scrollbar-width: thin;
   scrollbar-color: var(--color-primary) var(--color-bg);
@@ -136,7 +139,7 @@ h6 {
   color: var(--color-text-inverse);
 }
 
-/* === Sidebar Raeyz – Panel Admin === */
+/* === Sidebar – Panel Admin === */
 
 .rz-sidebar {
   width: 260px;
@@ -199,10 +202,20 @@ h6 {
 }
 
 .rz-sidebar-link--active {
-  background: linear-gradient(90deg, var(--rz-color-primary), #ff3b30);
+  background: linear-gradient(90deg, var(--rz-color-primary), var(--color-primary));
   color: #ffffff;
   font-weight: 600;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* Brand-tinted glow used by product placeholders. Reads the brand primary
+   variable so it never hardcodes a store color. */
+.rz-brand-glow {
+  background-image: radial-gradient(
+    circle at top,
+    color-mix(in srgb, var(--color-primary) 12%, transparent),
+    transparent 34%
+  );
 }
 
 .rz-sidebar-footer {

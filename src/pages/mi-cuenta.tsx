@@ -193,16 +193,16 @@ export default function MiCuentaPage() {
   };
 
   if (loading || !sessionUser) {
-    return <main className="min-h-screen bg-stone-100 px-4 py-10 text-stone-900" />;
+    return <main className="min-h-screen bg-background px-4 py-10 text-text" />;
   }
 
   return (
-    <main className="min-h-screen bg-stone-100 px-4 py-10 text-stone-900">
+    <main className="min-h-screen bg-background px-4 py-10 text-text">
       <div className="mx-auto max-w-4xl space-y-6">
-        <section className="rounded-[24px] border border-stone-200 bg-white p-6 shadow-sm">
-          <p className="text-xs uppercase tracking-[0.24em] text-stone-500">Mi cuenta</p>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Tu perfil y dirección</h1>
-          <p className="mt-2 text-sm text-stone-600">
+        <section className="rounded-[24px] border border-border bg-surface p-6 shadow-sm">
+          <p className="text-xs uppercase tracking-[0.24em] text-muted">Mi cuenta</p>
+          <h1 className="mt-3 text-2xl font-semibold tracking-tight text-text">Tu perfil y dirección</h1>
+          <p className="mt-2 text-sm text-muted">
             Desde acá podés guardar la dirección que vamos a usar para tus próximas compras.
           </p>
         </section>
@@ -234,7 +234,7 @@ export default function MiCuentaPage() {
 
             <Link
               href="/coleccion"
-              className="rounded-full border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-900 transition hover:bg-stone-50"
+              className="rounded-full border border-border bg-surface px-4 py-2 text-sm font-medium text-text transition hover:bg-background"
             >
               Volver a colección
             </Link>
@@ -257,13 +257,13 @@ export default function MiCuentaPage() {
               )}
 
               {hasDireccion && (
-                <div className="mt-4 rounded-2xl border border-stone-200 bg-stone-50 px-4 py-4 text-sm text-stone-900">
+                <div className="mt-4 rounded-2xl border border-border bg-background px-4 py-4 text-sm text-text">
                   <p className="font-medium">Dirección actual</p>
                   <p className="mt-2">
                     {direccion?.direccion}, {direccion?.ciudad}, {direccion?.pais}
                     {direccion?.codigo_postal ? `, ${direccion.codigo_postal}` : ""}
                   </p>
-                  <p className="mt-1 text-xs uppercase tracking-wide text-stone-500">
+                  <p className="mt-1 text-xs uppercase tracking-wide text-muted">
                     Tipo: {direccion?.tipo_direccion ?? "hogar"}
                   </p>
                 </div>
@@ -276,7 +276,7 @@ export default function MiCuentaPage() {
                     <input
                       value={form.direccion}
                       onChange={handleChange("direccion")}
-                      className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-stone-500"
+                      className="mt-1 w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-text outline-none transition focus:border-primary"
                       placeholder="Calle y número"
                     />
                   </label>
@@ -286,7 +286,7 @@ export default function MiCuentaPage() {
                     <input
                       value={form.ciudad}
                       onChange={handleChange("ciudad")}
-                      className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-stone-500"
+                      className="mt-1 w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-text outline-none transition focus:border-primary"
                       placeholder="Montevideo"
                     />
                   </label>
@@ -296,7 +296,7 @@ export default function MiCuentaPage() {
                     <input
                       value={form.pais}
                       onChange={handleChange("pais")}
-                      className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-stone-500"
+                      className="mt-1 w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-text outline-none transition focus:border-primary"
                       placeholder="Uruguay"
                     />
                   </label>
@@ -306,7 +306,7 @@ export default function MiCuentaPage() {
                     <input
                       value={form.codigo_postal}
                       onChange={handleChange("codigo_postal")}
-                      className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-stone-500"
+                      className="mt-1 w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-text outline-none transition focus:border-primary"
                       placeholder="11000"
                     />
                   </label>
@@ -317,7 +317,7 @@ export default function MiCuentaPage() {
                   <select
                     value={form.tipo_direccion}
                     onChange={handleChange("tipo_direccion")}
-                    className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 outline-none transition focus:border-stone-500"
+                    className="mt-1 w-full rounded-xl border border-border bg-surface px-3 py-2 text-sm text-text outline-none transition focus:border-primary"
                   >
                     <option value="hogar">Hogar</option>
                     <option value="trabajo">Trabajo</option>
@@ -331,7 +331,7 @@ export default function MiCuentaPage() {
                   </Button>
                   <Link
                     href="/coleccion"
-                    className="rounded-md border border-dark/12 bg-dark px-4 py-2 text-sm font-medium tracking-[0.01em] text-text-inverse transition hover:bg-black"
+                    className="rounded-md border border-transparent bg-primary px-4 py-2 text-sm font-medium tracking-[0.01em] text-text-inverse transition hover:opacity-90"
                   >
                     Seguir comprando
                   </Link>

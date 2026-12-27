@@ -2,19 +2,20 @@ import React, { useState } from "react";
 import type { GetServerSideProps, InferGetServerSidePropsType } from "next";
 import ProductCard from "../../components/ui/ProductCard";
 import { useCart } from "../../components/ui/CartContext";
-import { instanceConfig } from "../../config/instance";
 import { supabaseServer } from "../../lib/supabaseServer";
 import { createStoreDomainLookup } from "../../lib/storeRequest";
+import { loadStoreBrand, type BrandConfig } from "../../lib/storeBrand";
+import { brandLogoSrc, NEUTRAL_IMAGE_PLACEHOLDER } from "../../lib/brandUi";
 import {
   loadStorefrontCatalog,
   resolveStorefrontServerSideProps,
   type ProductoStorefront,
 } from "../../lib/storefrontCatalog";
 
-const STOREFRONT_TENANT = instanceConfig.store;
 type PageProps = {
   empresaId: string | null;
   productos: ProductoStorefront[];
+  brand: BrandConfig;
   error: string | null;
 };
 
@@ -28,6 +29,7 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (context)
   resolveStorefrontServerSideProps(context, {
     findByHostname: createStoreDomainLookup(supabaseServer),
     loadCatalog: (empresaId) => loadStorefrontCatalog(empresaId, supabaseServer),
+    loadBrand: (empresaId) => loadStoreBrand(supabaseServer, empresaId),
     logLookupFailure: (hostname) => {
       console.error("[storefront-tenant] lookup_failed", { hostname });
     },
@@ -35,7 +37,7 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (context)
 
 const ColeccionPage: React.FC<
   InferGetServerSidePropsType<typeof getServerSideProps>
-> = ({ empresaId, productos, error }) => {
+> = ({ empresaId, productos, brand, error }) => {
   const { addItem, empresaId: cartEmpresaId } = useCart();
   const [selectedVarianteByProducto, setSelectedVarianteByProducto] = useState<
     Record<string, string>
@@ -66,7 +68,7 @@ const ColeccionPage: React.FC<
         ? `${producto.nombre} - Talle ${varianteSeleccionada.talle}`
         : producto.nombre,
       price: producto.precio,
-      image: instanceConfig.store.assets.logo,
+      image: producto.imagen_url ?? brandLogoSrc(brand) ?? NEUTRAL_IMAGE_PLACEHOLDER,
     });
   };
 
@@ -76,7 +78,7 @@ const ColeccionPage: React.FC<
         <section className="overflow-hidden rounded-[24px] border border-stone-200 bg-gradient-to-r from-stone-950 via-stone-900 to-stone-950 px-5 py-4 text-stone-50 shadow-sm sm:px-6 sm:py-5">
           <div className="max-w-2xl">
             <p className="text-[11px] uppercase tracking-[0.28em] text-amber-200/80">
-              {STOREFRONT_TENANT.name}
+              {brand.name}
             </p>
             <h1 className="mt-2 text-xl font-semibold tracking-tight sm:text-2xl">
               Coleccion disponible para agregar al carrito.
