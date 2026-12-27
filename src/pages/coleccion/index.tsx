@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import type { GetServerSideProps, InferGetServerSidePropsType } from "next";
+import Link from "next/link";
 import ProductCard from "../../components/ui/ProductCard";
 import { useCart } from "../../components/ui/CartContext";
 import { supabaseServer } from "../../lib/supabaseServer";
@@ -7,6 +8,7 @@ import { createStoreDomainLookup } from "../../lib/storeRequest";
 import { loadStoreBrand, type BrandConfig } from "../../lib/storeBrand";
 import { brandLogoSrc, NEUTRAL_IMAGE_PLACEHOLDER } from "../../lib/brandUi";
 import {
+  filterStorefrontProducts,
   loadStorefrontCatalog,
   resolveStorefrontServerSideProps,
   type ProductoStorefront,
@@ -17,6 +19,7 @@ type PageProps = {
   productos: ProductoStorefront[];
   brand: BrandConfig;
   error: string | null;
+  searchTerm?: string;
 };
 
 function formatStockLabel(stock: number): string {
@@ -25,8 +28,8 @@ function formatStockLabel(stock: number): string {
   return `${stock} unidades disponibles`;
 }
 
-export const getServerSideProps: GetServerSideProps<PageProps> = async (context) =>
-  resolveStorefrontServerSideProps(context, {
+export const getServerSideProps: GetServerSideProps<PageProps> = async (context) => {
+  const result = await resolveStorefrontServerSideProps(context, {
     findByHostname: createStoreDomainLookup(supabaseServer),
     loadCatalog: (empresaId) => loadStorefrontCatalog(empresaId, supabaseServer),
     loadBrand: (empresaId) => loadStoreBrand(supabaseServer, empresaId),
@@ -35,9 +38,27 @@ export const getServerSideProps: GetServerSideProps<PageProps> = async (context)
     },
   });
 
+  if (!("props" in result)) {
+    return result;
+  }
+
+  const rawQuery = context.query?.q;
+  const rawTerm = Array.isArray(rawQuery) ? rawQuery[0] : rawQuery;
+  const searchTerm = typeof rawTerm === "string" ? rawTerm.trim() : "";
+  const props = result.props as PageProps;
+  const filteredProps: PageProps = {
+    ...props,
+    productos: filterStorefrontProducts(props.productos ?? [], searchTerm),
+  };
+  if (searchTerm) {
+    filteredProps.searchTerm = searchTerm;
+  }
+  return { ...result, props: filteredProps };
+};
+
 const ColeccionPage: React.FC<
   InferGetServerSidePropsType<typeof getServerSideProps>
-> = ({ empresaId, productos, brand, error }) => {
+> = ({ empresaId, productos, brand, error, searchTerm }) => {
   const { addItem, empresaId: cartEmpresaId } = useCart();
   const [selectedVarianteByProducto, setSelectedVarianteByProducto] = useState<
     Record<string, string>
@@ -111,13 +132,39 @@ const ColeccionPage: React.FC<
           </section>
         )}
 
-        {empresaId && !error && productos.length === 0 && (
+        {searchTerm && !error && (
+          <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[22px] border border-stone-200 bg-white px-4 py-3 text-sm text-stone-700 shadow-sm">
+            <p>
+              Resultados para{" "}
+              <span className="font-semibold text-stone-900">&ldquo;{searchTerm}&rdquo;</span>
+            </p>
+            <Link
+              href="/coleccion"
+              className="font-medium text-stone-900 underline underline-offset-4 hover:text-stone-700"
+            >
+              Ver todo el catalogo
+            </Link>
+          </div>
+        )}
+
+        {empresaId && !error && productos.length === 0 && !searchTerm && (
           <section className="mt-5 rounded-[28px] border border-stone-200 bg-white p-6 text-center shadow-sm">
             <p className="text-base font-medium text-stone-900">
               Estamos preparando la coleccion
             </p>
             <p className="mt-2 text-sm text-stone-600">
               Muy pronto vas a poder ver los productos disponibles.
+            </p>
+          </section>
+        )}
+
+        {empresaId && !error && productos.length === 0 && searchTerm && (
+          <section className="mt-5 rounded-[28px] border border-stone-200 bg-white p-6 text-center shadow-sm">
+            <p className="text-base font-medium text-stone-900">
+              Sin resultados para &ldquo;{searchTerm}&rdquo;
+            </p>
+            <p className="mt-2 text-sm text-stone-600">
+              Proba con otra herramienta o marca.
             </p>
           </section>
         )}

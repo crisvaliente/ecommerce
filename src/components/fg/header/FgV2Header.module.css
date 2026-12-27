@@ -1,0 +1,408 @@
+/* FG V2 storefront header (JUMP prototype). Scoped CSS Module: these rules
+   only apply to the FG presentation and never reach Raeyz or neutral brands. */
+
+.topBar {
+  background: #181818;
+  color: #ffffff;
+  font-size: 13px;
+}
+
+.topBarInner {
+  width: min(91%, 1250px);
+  margin: 0 auto;
+  height: 35px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+
+.topBarItem {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.topBarIcon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  fill: none;
+  stroke: var(--color-primary);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.header {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-body);
+}
+
+.bar {
+  width: min(91%, 1250px);
+  margin: 0 auto;
+  height: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4%;
+}
+
+.menuButton,
+.actionButton,
+.accountButton,
+.searchButton,
+.userMenuButton {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  font-weight: 600;
+  transition: opacity 0.16s, background-color 0.16s, border-color 0.16s;
+}
+
+.menuButton {
+  display: none;
+  flex: none;
+  color: var(--color-text);
+}
+
+.menuButton:hover,
+.actionButton:hover,
+.navLink:hover,
+.accountButton:hover {
+  opacity: 0.75;
+}
+
+.menuIcon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.logo {
+  width: 139px;
+  height: 70px;
+  flex: none;
+  display: block;
+  background: #ffffff;
+}
+
+.logoImage {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #ffffff;
+}
+
+.searchForm {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  border: 1px solid #ccc;
+  border-radius: 7px;
+  overflow: hidden;
+  flex: 1;
+  max-width: 650px;
+  min-width: 0;
+  background: #fafafa;
+}
+
+.searchForm:focus-within {
+  outline: 2px solid #bc7100;
+  outline-offset: 2px;
+}
+
+.searchInput {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  padding: 14px;
+  background: transparent;
+  font: inherit;
+  color: var(--color-text);
+  outline: none;
+}
+
+.searchInput::placeholder {
+  color: #6b6b6b;
+  opacity: 1;
+}
+
+.searchButton {
+  width: 55px;
+  height: 47px;
+  flex: none;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.searchButton:hover {
+  opacity: 0.85;
+}
+
+.searchIcon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  font-size: 14px;
+  flex: none;
+}
+
+.actionButton {
+  color: var(--color-text);
+}
+
+.actionIcon {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.count {
+  border-radius: 50%;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  min-width: 23px;
+  height: 23px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.account {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.accountButton {
+  color: var(--color-text);
+}
+
+.accountChevron {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.2s;
+}
+
+.accountChevronOpen {
+  transform: rotate(180deg);
+}
+
+.userMenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  min-width: 180px;
+  padding: 6px 0;
+  background: #ffffff;
+  border: 1px solid #ddd;
+  border-radius: 7px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.12);
+  z-index: 60;
+  color: var(--color-text);
+  font-size: 14px;
+}
+
+.userMenuLink,
+.userMenuButton {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.userMenuLink:hover,
+.userMenuButton:hover {
+  background: #f5f5f5;
+}
+
+.mobileMenu {
+  display: none;
+}
+
+.mobileNav {
+  width: min(91%, 1250px);
+  margin: 0 auto;
+  padding: 4px 0 10px;
+}
+
+.mobileLink {
+  display: block;
+  padding: 12px 0;
+  border-bottom: 1px solid #eee;
+  color: var(--color-text);
+  text-decoration: none;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.mobileLink:last-child {
+  border-bottom: 0;
+}
+
+.navBar {
+  border-top: 1px solid #eee;
+  background: var(--color-bg);
+}
+
+.nav {
+  width: min(91%, 1250px);
+  margin: 0 auto;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 3vw;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.navLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--color-text);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: opacity 0.16s;
+}
+
+.navLink:first-child {
+  padding-right: 3vw;
+  border-right: 1px solid #ddd;
+}
+
+.navLink:last-child {
+  margin-left: auto;
+}
+
+.navIcon {
+  width: 19px;
+  height: 19px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (max-width: 920px) {
+  .actionLabel {
+    display: none;
+  }
+
+  .nav {
+    gap: 2vw;
+  }
+}
+
+@media (max-width: 720px) {
+  .topBarInner {
+    height: 30px;
+    justify-content: center;
+  }
+
+  .topBarItem {
+    font-size: 12px;
+  }
+
+  .topBarLocation {
+    display: none;
+  }
+
+  .menuButton {
+    display: inline-flex;
+  }
+
+  .bar {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 7px 0 12px;
+  }
+
+  .logo {
+    width: 100px;
+    height: 52px;
+  }
+
+  .actions {
+    gap: 15px;
+    margin-left: auto;
+  }
+
+  .searchForm {
+    order: 5;
+    flex: 0 0 100%;
+    max-width: none;
+  }
+
+  .searchInput {
+    padding: 11px;
+  }
+
+  .searchButton {
+    width: 47px;
+    height: 41px;
+  }
+
+  .navBar {
+    display: none;
+  }
+
+  .mobileMenu {
+    display: block;
+    border-top: 1px solid #eee;
+    background: var(--color-bg);
+  }
+}

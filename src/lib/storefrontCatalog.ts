@@ -52,6 +52,40 @@ export type CategoriaStorefront = {
   empresa_id?: string;
 };
 
+type SearchableStorefrontProduct = {
+  nombre?: string | null;
+  marca?: string | null;
+  descripcion?: string | null;
+};
+
+export function normalizeStorefrontSearchTerm(value: string | null | undefined): string {
+  return (value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function filterStorefrontProducts<T extends SearchableStorefrontProduct>(
+  products: T[],
+  term: string | null | undefined,
+): T[] {
+  const normalizedTerm = normalizeStorefrontSearchTerm(term);
+  if (!normalizedTerm) return products;
+
+  const tokens = normalizedTerm.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return products;
+
+  return products.filter((product) => {
+    const haystack = normalizeStorefrontSearchTerm(
+      [product.nombre, product.marca, product.descripcion]
+        .filter((value): value is string => typeof value === 'string')
+        .join(' '),
+    );
+    return tokens.every((token) => haystack.includes(token));
+  });
+}
+
 type StorefrontClient = Pick<
   typeof import("./supabaseServer").supabaseServer,
   "from" | "storage"

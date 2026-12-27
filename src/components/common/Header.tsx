@@ -9,6 +9,8 @@ import LoginMenu from './LoginMenu';
 import { useAuth } from '../../context/AuthContext';
 import { useBrand } from '../../lib/brandContext';
 import { brandLogoSrc } from '../../lib/brandUi';
+import { usePresentation } from '../../lib/presentationContext';
+import FgV2Header from '../fg/header/FgV2Header';
 
 const SEARCH_RESULTS_PATH = '/busqueda';
 
@@ -36,6 +38,7 @@ const USER_MENU_LINKS = [
 ].filter((link) => isStorefrontHrefEnabled(link.href));
 
 const Header: React.FC = () => {
+  const presentation = usePresentation();
   const router = useRouter();
   const brand = useBrand();
   const logoSrc = brandLogoSrc(brand);
@@ -79,6 +82,11 @@ const Header: React.FC = () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
   }, []);
+
+  if (presentation?.variant === 'fg-v2') {
+    return <FgV2Header presentation={presentation} userMenuLinks={USER_MENU_LINKS} />;
+  }
+
   return (
     <header className="bg-background text-text p-4 font-raleway">
       <div className="container mx-auto flex flex-wrap items-center justify-between">

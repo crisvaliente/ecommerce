@@ -105,6 +105,7 @@ function withStorefrontLoader(options, load) {
     if (id.includes("config/instance")) {
       return { instanceConfig: { store: { name: "Test store", assets: { logo: "/logo.png" } } } };
     }
+    if (id.endsWith(".css")) return {};
     return originalLoad.call(this, id, parent, isMain);
   };
 
