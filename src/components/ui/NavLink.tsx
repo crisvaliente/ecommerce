@@ -5,10 +5,10 @@ import { useRouter } from 'next/router';
 import React from 'react';
 
 const navLink = tv({
-  base: 'hover:text-gray-300 transition-colors duration-200',
+  base: 'text-text hover:text-[var(--color-accent-text)] transition-colors duration-200',
   variants: {
     active: {
-      true: 'underline underline-offset-4 text-gray-300', // Estilos extra para activo
+      true: 'underline underline-offset-4 text-[var(--color-accent-text)]', // Activo: texto oscuro + subrayado
       false: '',
     },
   },

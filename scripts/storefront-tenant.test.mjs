@@ -3,6 +3,8 @@ import test from "node:test";
 
 const tenantModule = await import("../src/lib/storefrontTenant.ts");
 const catalogModule = await import("../src/lib/storefrontCatalog.ts").catch(() => ({}));
+const brandModule = await import("../src/lib/storeBrand.ts").catch(() => ({}));
+const NEUTRAL_BRAND = brandModule.NEUTRAL_BRAND;
 
 const tenantA = "11111111-1111-4111-8111-111111111111";
 const tenantB = "22222222-2222-4222-8222-222222222222";
@@ -173,7 +175,7 @@ test("server orchestration ignores alternate tenant inputs and fails closed with
   });
   assert.deepEqual(lookedUp, ["a.test"]);
   assert.deepEqual(loaded, [tenantA]);
-  assert.deepEqual(known, { props: { empresaId: tenantA, productos: [], error: null } });
+  assert.deepEqual(known, { props: { empresaId: tenantA, productos: [], brand: NEUTRAL_BRAND, error: null } });
 
   for (const [req, lookupResult, expectedLookupCalls] of [
     [request(undefined, undefined), { data: null, error: null }, 0],
@@ -212,7 +214,7 @@ test("server orchestration ignores alternate tenant inputs and fails closed with
     assert.deepEqual(logs, ["a.test"]);
     assert.equal(lookupCalls, 1);
     assert.equal(catalogCalls, 0);
-    assert.deepEqual(failed, { props: { empresaId: null, productos: [], error: "storefront_unavailable" } });
+    assert.deepEqual(failed, { props: { empresaId: null, productos: [], brand: NEUTRAL_BRAND, error: "storefront_unavailable" } });
   }
 });
 

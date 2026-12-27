@@ -7,6 +7,7 @@ import {
   loadStorefrontCatalog,
   resolveStorefrontServerSideProps,
 } from "../src/lib/storefrontCatalog.ts";
+import { NEUTRAL_BRAND } from "../src/lib/storeBrand.ts";
 import { ensureTenantDomain } from "./lib/tenant-domain.mjs";
 
 function localEnv() {
@@ -133,7 +134,7 @@ test("two mapped hosts retain bidirectional product, variant, stock, and persist
         },
       );
       assert.deepEqual(resolvedIds, [own.empresaId]);
-      assert.deepEqual(resolved, { props: { empresaId: own.empresaId, productos: [], error: null } });
+      assert.deepEqual(resolved, { props: { empresaId: own.empresaId, productos: [], brand: NEUTRAL_BRAND, error: null } });
 
       const products = await service.from("producto").select("id,nombre,empresa_id").eq("empresa_id", own.empresaId).eq("estado", "published");
       assert.deepEqual(products.data.map((r) => r.id), [own.productId]);

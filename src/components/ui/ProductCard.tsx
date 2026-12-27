@@ -2,7 +2,7 @@ import React from "react";
 import Link from "next/link";
 import Button from "./Button";
 import Card from "./Card";
-import { instanceConfig } from "../../config/instance";
+import { useBrand } from "../../lib/brandContext";
 import { formatCurrency } from "../../lib/formatters";
 
 type ProductCardAction =
@@ -44,12 +44,13 @@ const ProductCard: React.FC<ProductCardProps> = ({
   className = "",
 }) => {
   const availabilityLabel = canBuy ? (disponible ? "En stock" : "Sin stock") : "No disponible";
+  const brand = useBrand();
 
   return (
     <Card
       className={`group overflow-hidden rounded-[28px] border-stone-200 bg-surface p-0 transition hover:-translate-y-0.5 hover:shadow-md ${className}`.trim()}
     >
-      <div className="relative aspect-[4/5] overflow-hidden bg-[#e7e2d3]">
+      <div className="relative aspect-[4/5] overflow-hidden bg-background">
         {imageUrl ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
@@ -59,11 +60,11 @@ const ProductCard: React.FC<ProductCardProps> = ({
           />
         ) : (
           <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[linear-gradient(180deg,rgba(13,13,14,0.02),rgba(13,13,14,0.08))]">
-            <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(227,11,19,0.12),transparent_34%)]" />
+            <div className="rz-brand-glow absolute inset-0" />
             <div className="absolute inset-x-0 bottom-0 h-24 bg-[linear-gradient(180deg,transparent,rgba(13,13,14,0.06))]" />
             <div className="relative flex flex-col items-center text-center">
               <span className="font-raleway text-4xl font-black uppercase tracking-[0.28em] text-dark/90">
-                {instanceConfig.store.name}
+                {brand.name}
               </span>
               <span className="mt-2 text-[10px] uppercase tracking-[0.34em] text-dark/45">
                 Producto destacado
@@ -80,7 +81,7 @@ const ProductCard: React.FC<ProductCardProps> = ({
               "inline-flex rounded-full border px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.12em] shadow-sm backdrop-blur-sm " +
               (canBuy && disponible
                 ? "border-white/18 bg-black/62 text-white"
-                : "border-stone-500/20 bg-[#f5f1e8]/92 text-stone-800")
+                : "border-border bg-surface text-text")
             }
           >
             {canBuy ? (disponible ? "Disponible" : "Sin stock") : "No disponible"}

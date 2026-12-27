@@ -17,7 +17,7 @@ const LoginMenu: React.FC = () => {
     return (
       <button
         onClick={handleLogout}
-        className="text-white hover:underline bg-red-600 px-3 py-1 rounded"
+        className="text-text-inverse hover:underline bg-red-600 px-3 py-1 rounded"
       >
         Cerrar sesión
       </button>
@@ -26,10 +26,10 @@ const LoginMenu: React.FC = () => {
 
   return (
     <div className="flex space-x-4">
-      <Link href="/auth/login" className="text-white hover:underline">
+      <Link href="/auth/login" className="text-text hover:text-[var(--color-accent-text)] hover:underline">
         Iniciar sesión
       </Link>
-      <Link href="/auth/register" className="text-white hover:underline">
+      <Link href="/auth/register" className="text-text hover:text-[var(--color-accent-text)] hover:underline">
         Registrarse
       </Link>
     </div>

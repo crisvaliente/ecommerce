@@ -197,12 +197,12 @@ export default function CheckoutResultadoPage() {
   }, [pedidoError, pedidoEstado, pedidoId, pollExhausted]);
 
   return (
-    <main className="min-h-screen bg-stone-100 px-4 py-10 text-stone-900">
+    <main className="min-h-screen bg-background px-4 py-10 text-text">
       <div className="mx-auto max-w-3xl space-y-6">
-        <section className="rounded-[24px] border border-stone-200 bg-white p-6 shadow-sm">
-          <p className="text-xs uppercase tracking-[0.24em] text-stone-500">Checkout Mercado Pago</p>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">Estado de tu pedido</h1>
-          <p className="mt-2 text-sm text-stone-600">
+        <section className="rounded-[24px] border border-border bg-surface p-6 shadow-sm">
+          <p className="text-xs uppercase tracking-[0.24em] text-muted">Checkout Mercado Pago</p>
+          <h1 className="mt-3 text-2xl font-semibold tracking-tight text-text">Estado de tu pedido</h1>
+          <p className="mt-2 text-sm text-muted">
             La confirmación depende exclusivamente del estado real del pedido, no del estado informado en la URL.
           </p>
         </section>
@@ -212,15 +212,15 @@ export default function CheckoutResultadoPage() {
           <p className="mt-2 text-sm opacity-90">{resolvedCopy.message}</p>
         </section>
 
-        <section className="rounded-2xl border border-stone-200 bg-white p-5 shadow-sm">
+        <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm">
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <p className="text-xs uppercase tracking-wide text-stone-500">Pedido</p>
-              <p className="mt-1 break-all text-sm text-stone-900">{pedidoId ?? "No informado"}</p>
+              <p className="text-xs uppercase tracking-wide text-muted">Pedido</p>
+              <p className="mt-1 break-all text-sm text-text">{pedidoId ?? "No informado"}</p>
             </div>
             <div>
-              <p className="text-xs uppercase tracking-wide text-stone-500">Estado real</p>
-              <p className="mt-1 text-sm font-medium text-stone-900">
+              <p className="text-xs uppercase tracking-wide text-muted">Estado real</p>
+              <p className="mt-1 text-sm font-medium text-text">
                 {loadingPedido && !pedidoEstado
                   ? "Consultando..."
                   : pedidoEstado ?? (pedidoError ? "No disponible" : "Sin confirmar")}
@@ -230,8 +230,8 @@ export default function CheckoutResultadoPage() {
 
           {pedidoTotal !== null && (
             <div className="mt-4">
-              <p className="text-xs uppercase tracking-wide text-stone-500">Total del pedido</p>
-              <p className="mt-1 text-sm text-stone-900">{formatCurrency(pedidoTotal)}</p>
+              <p className="text-xs uppercase tracking-wide text-muted">Total del pedido</p>
+              <p className="mt-1 text-sm text-text">{formatCurrency(pedidoTotal)}</p>
             </div>
           )}
 
@@ -241,7 +241,7 @@ export default function CheckoutResultadoPage() {
                 type="button"
                 onClick={() => setRefreshNonce((value) => value + 1)}
                 disabled={loadingPedido}
-                className="rounded-full bg-stone-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-700 disabled:opacity-50"
+                className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-[var(--color-on-primary)] transition hover:opacity-90 disabled:opacity-50"
               >
                 {loadingPedido ? "Consultando..." : "Consultar nuevamente"}
               </button>
@@ -249,14 +249,14 @@ export default function CheckoutResultadoPage() {
             {!authLoading && !sessionUser && (
               <Link
                 href="/auth/login?next=/coleccion"
-                className="rounded-full bg-stone-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-stone-700"
+                className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-[var(--color-on-primary)] transition hover:opacity-90"
               >
                 Iniciar sesión
               </Link>
             )}
             <Link
               href="/coleccion"
-              className="rounded-full border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-900 transition hover:bg-stone-50"
+              className="rounded-full border border-border bg-surface px-4 py-2 text-sm font-medium text-text transition hover:bg-background"
             >
               Volver a colección
             </Link>
