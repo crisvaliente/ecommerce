@@ -1,5 +1,5 @@
 // src/pages/_app.tsx
-import React from "react";
+import React, { useEffect, useState } from "react";
 import App, { type AppContext, type AppProps } from "next/app";
 import Head from "next/head";
 import { useRouter } from "next/router";
@@ -12,8 +12,13 @@ import PanelRouteGate from "../components/layout/PanelRouteGate";
 import { BrandProvider } from "../lib/brandContext";
 import { resolveRequestBrand } from "../lib/brandRequest";
 import { brandFaviconHref, renderBrandVarsCss } from "../lib/brandUi";
-import { NEUTRAL_BRAND, loadStoreBrand, type BrandConfig } from "../lib/storeBrand";
+import { loadStoreBrand, type BrandConfig } from "../lib/storeBrand";
 import { createStoreDomainLookup } from "../lib/storeRequest";
+import {
+  incomingAppBrand,
+  persistAppBrand,
+  resolveAppBrand,
+} from "../lib/brandClient";
 import "../styles/globals.css";
 
 type MyAppProps = AppProps & { brand?: BrandConfig };
@@ -29,16 +34,18 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
   const appProps = await App.getInitialProps(appContext);
   const req = appContext.ctx.req;
 
-  let brand: BrandConfig = NEUTRAL_BRAND;
-  if (req) {
-    // supabaseServer reads SUPABASE_SERVICE_ROLE_KEY; it is imported lazily so
-    // it never reaches the client bundle.
-    const { supabaseServer } = await import("../lib/supabaseServer");
-    brand = await resolveRequestBrand(req, {
-      findByHostname: createStoreDomainLookup(supabaseServer),
-      loadBrand: (empresaId) => loadStoreBrand(supabaseServer, empresaId),
-    });
-  }
+  // Client transitions run getInitialProps without ctx.req. Do not resolve (or
+  // fetch) a brand there and omit the brand prop so it cannot overwrite the
+  // real brand that MyApp keeps in client state from the last SSR render.
+  if (!req || typeof window !== "undefined") return appProps;
+
+  // The server-only branch above is compiled out of the client bundle, so
+  // supabaseServer (SUPABASE_SERVICE_ROLE_KEY) is excluded from client chunks.
+  const { supabaseServer } = await import("../lib/supabaseServer");
+  const brand = await resolveRequestBrand(req, {
+    findByHostname: createStoreDomainLookup(supabaseServer),
+    loadBrand: (empresaId) => loadStoreBrand(supabaseServer, empresaId),
+  });
 
   return { ...appProps, brand };
 };
@@ -46,8 +53,18 @@ MyApp.getInitialProps = async (appContext: AppContext) => {
 function MyApp({ Component, pageProps, brand }: MyAppProps) {
   const router = useRouter();
   const isPanelRoute = router.pathname === "/panel" || router.pathname.startsWith("/panel/");
-  const resolvedBrand = brand ?? pageProps?.brand ?? NEUTRAL_BRAND;
+  const incomingBrand = incomingAppBrand(brand, pageProps?.brand);
+  // Persisted per App instance (per request on SSR, per tab on the client), so
+  // no brand state is ever shared between server requests.
+  const [persistedBrand, setPersistedBrand] = useState<BrandConfig | undefined>(incomingBrand);
+  const resolvedBrand = resolveAppBrand(incomingBrand, persistedBrand);
   const favicon = brandFaviconHref(resolvedBrand);
+
+  useEffect(() => {
+    if (incomingBrand) {
+      setPersistedBrand((previous) => persistAppBrand(incomingBrand, previous));
+    }
+  }, [incomingBrand]);
 
   return (
     <BrandProvider brand={resolvedBrand}>
