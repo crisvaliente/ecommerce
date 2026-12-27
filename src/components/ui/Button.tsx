@@ -9,7 +9,7 @@ type ButtonProps = React.ButtonHTMLAttributes<HTMLButtonElement> & {
 
 const variantClasses: Record<ButtonVariant, string> = {
   primary:
-    "bg-primary text-text-inverse shadow-strong hover:-translate-y-px hover:bg-[#b80810] active:translate-y-0 active:bg-[#8f060d] focus-visible:ring-primary/35",
+    "bg-primary text-[var(--color-on-primary)] shadow-strong hover:-translate-y-px hover:opacity-90 active:translate-y-0 active:opacity-80 focus-visible:ring-primary/35",
   secondary:
     "border border-dark/12 bg-dark text-text-inverse shadow-soft hover:border-primary/45 hover:bg-black active:bg-[#1a1a1c] focus-visible:ring-primary/20",
   ghost:

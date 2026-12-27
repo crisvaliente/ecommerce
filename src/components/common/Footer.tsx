@@ -12,7 +12,7 @@ const Footer: React.FC = () => {
     <footer className="bg-background p-8 text-foreground">
       <div className="container mx-auto grid grid-cols-1 gap-8 md:grid-cols-2">
         <div>
-          <h3 className="mb-4 text-xl font-bold text-primary">
+          <h3 className="mb-4 text-xl font-bold text-[var(--color-accent-text)]">
             {logoSrc ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img
@@ -31,10 +31,10 @@ const Footer: React.FC = () => {
         <div>
           <h4 className="mb-4 font-semibold">Enlaces</h4>
           <ul className="space-y-2">
-            <li><Link href="/" className="hover:text-primary">Inicio</Link></li>
-            <li><Link href="/coleccion" className="hover:text-primary">Colección</Link></li>
-            <li><Link href="/nosotros" className="hover:text-primary">Nosotros</Link></li>
-            <li><Link href="/contacto" className="hover:text-primary">Contacto</Link></li>
+            <li><Link href="/" className="hover:text-[var(--color-accent-text)]">Inicio</Link></li>
+            <li><Link href="/coleccion" className="hover:text-[var(--color-accent-text)]">Colección</Link></li>
+            <li><Link href="/nosotros" className="hover:text-[var(--color-accent-text)]">Nosotros</Link></li>
+            <li><Link href="/contacto" className="hover:text-[var(--color-accent-text)]">Contacto</Link></li>
           </ul>
         </div>
       </div>

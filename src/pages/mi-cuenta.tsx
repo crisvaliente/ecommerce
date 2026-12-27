@@ -331,7 +331,7 @@ export default function MiCuentaPage() {
                   </Button>
                   <Link
                     href="/coleccion"
-                    className="rounded-md border border-transparent bg-primary px-4 py-2 text-sm font-medium tracking-[0.01em] text-text-inverse transition hover:opacity-90"
+                    className="rounded-md border border-transparent bg-primary px-4 py-2 text-sm font-medium tracking-[0.01em] text-[var(--color-on-primary)] transition hover:opacity-90"
                   >
                     Seguir comprando
                   </Link>

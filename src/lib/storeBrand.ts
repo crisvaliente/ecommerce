@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 // Resolves one company's visual identity from public.empresa_marca (ADR 0001
 // §3 and ADR 0004). A stored row always wins. Without a row (or if the read
 // fails) the caller gets the code seed for that exact company when one exists
-// (currently only Raeyz, so its current storefront keeps its identity without
+// (currently Raeyz and FG, so their storefronts keep their identity without
 // a DB migration or Storage bucket), otherwise the neutral platform identity.
 // It never falls back to instance.config.json, another company's brand, or a
 // seed matched by host/name. Asset paths are re-validated here so a row from
@@ -79,8 +79,40 @@ export const RAEYZ_BRAND_SEED: BrandConfig = Object.freeze({
   version: 1,
 });
 
+// Exact company id of FG Herramientas. Source of truth: public.empresa /
+// empresa_dominio (local environment maps fg.localhost and fg.tiendaro.com ->
+// this company). Host/name are never used to match the seed.
+export const FG_EMPRESA_ID = "34f72f79-8a9c-44a9-aa4f-a881a354f3a2";
+
+// Minimal code seed carrying FG's delivered V2 identity until its row is loaded
+// into public.empresa_marca. Static assets live in public/images, so no Storage
+// bucket is needed. border/muted stay null and are derived from colorText by
+// brandUi (0.18 / 0.68). Text on primary and accent text are derived per
+// contrast by brandUi: on-primary resolves to colorText (#171717 over #ffad14)
+// and accent text to colorText (#ffad14 on white does not reach 3:1).
+export const FG_BRAND_SEED: BrandConfig = Object.freeze({
+  name: "FG | La Casa de la Herramienta",
+  description:
+    "Encontrá herramientas eléctricas y manuales, equipos de jardín, pintura y accesorios en FG. Consultá por entrega a domicilio o retiro en el local.",
+  logoPath: "/images/fg-logo.png",
+  heroPath: "/images/fg-hero.webp",
+  faviconPath: "/images/fg-favicon.ico",
+  colorBg: "#ffffff",
+  colorSurface: "#ffffff",
+  colorDark: "#171717",
+  colorText: "#171717",
+  colorTextInverse: "#ffffff",
+  colorPrimary: "#ffad14",
+  colorBorder: null,
+  colorMuted: null,
+  fontTitle: "Inter",
+  fontBody: "Inter",
+  version: 1,
+});
+
 export const COMPANY_BRAND_SEEDS: Readonly<Record<string, BrandConfig>> = Object.freeze({
   [RAEYZ_EMPRESA_ID]: RAEYZ_BRAND_SEED,
+  [FG_EMPRESA_ID]: FG_BRAND_SEED,
 });
 
 export function seedBrandForCompany(empresaId: string): BrandConfig | null {

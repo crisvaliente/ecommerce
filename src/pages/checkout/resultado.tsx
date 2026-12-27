@@ -241,7 +241,7 @@ export default function CheckoutResultadoPage() {
                 type="button"
                 onClick={() => setRefreshNonce((value) => value + 1)}
                 disabled={loadingPedido}
-                className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-text-inverse transition hover:opacity-90 disabled:opacity-50"
+                className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-[var(--color-on-primary)] transition hover:opacity-90 disabled:opacity-50"
               >
                 {loadingPedido ? "Consultando..." : "Consultar nuevamente"}
               </button>
@@ -249,7 +249,7 @@ export default function CheckoutResultadoPage() {
             {!authLoading && !sessionUser && (
               <Link
                 href="/auth/login?next=/coleccion"
-                className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-text-inverse transition hover:opacity-90"
+                className="rounded-full bg-primary px-4 py-2 text-sm font-medium text-[var(--color-on-primary)] transition hover:opacity-90"
               >
                 Iniciar sesión
               </Link>

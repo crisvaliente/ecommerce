@@ -84,11 +84,75 @@ export function resolveBrandPalette(brand: BrandConfig): BrandPalette {
   };
 }
 
+// WCAG 2.x relative luminance for an opaque #rrggbb color. Invalid input is
+// treated as black (luminance 0) so derived colors stay deterministic.
+export function relativeLuminance(hex: string): number {
+  if (!HEX_COLOR.test(hex)) return 0;
+  const channels = [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16),
+  ].map((value) => {
+    const ratio = value / 255;
+    return ratio <= 0.03928 ? ratio / 12.92 : ((ratio + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+// WCAG 2.x contrast ratio between two opaque #rrggbb colors. Returns 1 when
+// either color is not a valid hex, which means "no usable contrast".
+export function contrastRatio(firstHex: string, secondHex: string): number {
+  if (!HEX_COLOR.test(firstHex) || !HEX_COLOR.test(secondHex)) return 1;
+  const first = relativeLuminance(firstHex);
+  const second = relativeLuminance(secondHex);
+  const lighter = Math.max(first, second);
+  const darker = Math.min(first, second);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+// Text color that sits on top of a filled primary surface. Picks whichever of
+// the brand's two text colors contrasts more with the primary; a tie keeps the
+// inverse color so dark-primaries brands (Raeyz) stay byte-identical to before.
+export function resolveOnPrimaryColor(
+  colorPrimary: string,
+  colorText: string,
+  colorTextInverse: string,
+): string {
+  const inverseContrast = contrastRatio(colorPrimary, colorTextInverse);
+  const textContrast = contrastRatio(colorPrimary, colorText);
+  return inverseContrast >= textContrast ? colorTextInverse : colorText;
+}
+
+// Text color for brand accents used as text on the page background. A pale
+// primary such as FG's orange has no usable contrast on white, so the brand
+// text color is used instead.
+export const ACCENT_TEXT_MIN_CONTRAST = 3;
+
+export function resolveAccentTextColor(
+  colorPrimary: string,
+  colorBg: string,
+  colorText: string,
+): string {
+  return contrastRatio(colorPrimary, colorBg) >= ACCENT_TEXT_MIN_CONTRAST
+    ? colorPrimary
+    : colorText;
+}
+
 // Deterministic CSS text for the SSR <style id="brand-vars"> block. Variable
 // order and formatting are stable so the same BrandConfig always emits the
 // same bytes (no flash between server HTML and hydration).
 export function renderBrandVarsCss(brand: BrandConfig): string {
   const palette = resolveBrandPalette(brand);
+  const colorOnPrimary = resolveOnPrimaryColor(
+    palette.colorPrimary,
+    palette.colorText,
+    palette.colorTextInverse,
+  );
+  const colorAccentText = resolveAccentTextColor(
+    palette.colorPrimary,
+    palette.colorBg,
+    palette.colorText,
+  );
   return (
     ":root{" +
     `--color-bg:${palette.colorBg};` +
@@ -99,6 +163,8 @@ export function renderBrandVarsCss(brand: BrandConfig): string {
     `--color-primary:${palette.colorPrimary};` +
     `--color-border:${palette.colorBorder};` +
     `--color-muted:${palette.colorMuted};` +
+    `--color-on-primary:${colorOnPrimary};` +
+    `--color-accent-text:${colorAccentText};` +
     `--font-title:${FONT_STACKS[palette.fontTitle]};` +
     `--font-body:${FONT_STACKS[palette.fontBody]};` +
     "}"

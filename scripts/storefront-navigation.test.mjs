@@ -198,10 +198,10 @@ test("R1: navigation and session controls use legible text colors on the light h
 
   const activeNav = renderNavLink("/coleccion", "/coleccion");
   const inactiveNav = renderNavLink("/nosotros", "/coleccion");
-  assert.match(activeNav, /class="[^"]*text-primary/);
+  assert.match(activeNav, /class="[^"]*text-\[var\(--color-accent-text\)\]/);
   assert.match(activeNav, /class="[^"]*underline/);
   assert.match(inactiveNav, /class="[^"]*text-text/);
-  assert.match(inactiveNav, /class="[^"]*hover:text-primary/);
+  assert.match(inactiveNav, /class="[^"]*hover:text-\[var\(--color-accent-text\)\]/);
 
   for (const cls of classAttributes(loggedIn.markup)) {
     assert.doesNotMatch(cls, /text-white|gray-300/);

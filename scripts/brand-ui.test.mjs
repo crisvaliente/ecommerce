@@ -292,6 +292,8 @@ test("R2: brand CSS variables are server-renderable, deterministic and neutral b
       "--color-primary:#e30b13;" +
       "--color-border:rgba(13, 13, 14, 0.18);" +
       "--color-muted:rgba(13, 13, 14, 0.68);" +
+      "--color-on-primary:#fcfaf4;" +
+      "--color-accent-text:#e30b13;" +
       '--font-title:"Raleway", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;' +
       '--font-body:"Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;' +
       "}";

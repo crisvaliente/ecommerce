@@ -96,7 +96,7 @@ const Header: React.FC = () => {
                 className="h-10 w-auto"
               />
             ) : (
-              <span className="block px-1 text-lg font-semibold leading-10 text-primary">
+              <span className="block px-1 text-lg font-semibold leading-10 text-[var(--color-accent-text)]">
                 {brand.name}
               </span>
             )}
