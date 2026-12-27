@@ -235,7 +235,7 @@ const CategoriasPage: React.FC = () => {
 
   return (
     <AdminLayout>
-      <div className="p-6 space-y-6">
+      <div className="space-y-6 p-4 sm:p-6">
         <h1 className="text-2xl font-bold mb-4">Categorías</h1>
 
         {errorMsg && (
@@ -247,7 +247,7 @@ const CategoriasPage: React.FC = () => {
         {/* Formulario crear/editar */}
         <form
           onSubmit={handleSubmit}
-          className="bg-white shadow rounded p-4 space-y-4 max-w-xl"
+          className="w-full max-w-xl space-y-4 rounded bg-white p-4 shadow"
         >
           <h2 className="text-lg font-semibold">
             {editingId ? "Editar categoría" : "Nueva categoría"}
@@ -307,7 +307,7 @@ const CategoriasPage: React.FC = () => {
             />
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="submit"
               disabled={saving}
@@ -336,6 +336,7 @@ const CategoriasPage: React.FC = () => {
           ) : categorias.length === 0 ? (
             <p className="text-gray-600">Todavía no hay categorías.</p>
           ) : (
+            <div className="overflow-x-auto">
             <table className="w-full text-sm border-collapse">
               <thead>
                 <tr className="border-b">
@@ -372,6 +373,7 @@ const CategoriasPage: React.FC = () => {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
       </div>

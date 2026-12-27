@@ -16,6 +16,7 @@ import {
   resolveRequestStore,
   validateStoreOrigin,
 } from "../../../lib/storeRequest";
+import { isStorefrontCheckoutEnabled } from "../../../lib/checkoutAvailability.ts";
 
 const DOMAIN_ERROR_STATUS: Record<string, number> = {
   empresa_id_required: 400,
@@ -153,6 +154,11 @@ export default async function handler(
 
   if (originValidation.ok === false) {
     return res.status(403).json({ error: originValidation.reason });
+  }
+
+  if (!isStorefrontCheckoutEnabled(store.empresaId)) {
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(409).json({ error: "compra_deshabilitada" });
   }
 
   if (!SUPABASE_URL || !ANON_KEY || !SERVICE_ROLE) {

@@ -13,6 +13,7 @@ import {
   validateStoreOrigin,
 } from "../../../lib/storeRequest";
 import { supabaseServer } from "../../../lib/supabaseServer";
+import { isStorefrontCheckoutEnabled } from "../../../lib/checkoutAvailability.ts";
 import { loadStoreMercadoPagoCredentials } from "../../../lib/storePaymentCredentials";
 import {
   assertPreferenceMatchesPersisted,
@@ -187,6 +188,11 @@ export default async function handler(
     return res.status(403).json({ error: originValidation.reason });
   }
   const storeUrl = storeOriginUrl(originValidation, store.hostname);
+
+  if (!isStorefrontCheckoutEnabled(store.empresaId)) {
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(409).json({ error: "compra_deshabilitada" });
+  }
 
   if (
     !SUPABASE_URL ||
