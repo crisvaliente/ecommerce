@@ -244,6 +244,13 @@
   line-height: 1.5;
 }
 
+@media (min-width: 1120px) {
+  .hero {
+    background-size: 110% auto;
+    background-position: left 49%;
+  }
+}
+
 @media (max-width: 1040px) {
   .hero {
     background-position: 62% 50%;
@@ -266,7 +273,16 @@
   }
 
   .hero::before {
-    background: linear-gradient(90deg, #101010fa, #1010109c 49%, #10101005);
+    background:
+      linear-gradient(
+        90deg,
+        #101010fc 0%,
+        #101010f0 52%,
+        #101010c4 72%,
+        #10101070 87%,
+        #1010101a 100%
+      ),
+      linear-gradient(180deg, #101010a6 0%, #10101059 42%, transparent 68%);
   }
 
   .heroWrap {
